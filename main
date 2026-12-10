@@ -1005,11 +1005,26 @@ runModule("Score FX", function()
 	table.sort(ids)
 	FX.ids, FX.idSet = ids, idSet
 
-	local function override()
-		local id = Settings.values.ScoreEffect
-		if id ~= "" and idSet[id] then return id end
-		return nil
+	-- Several effects can be selected (stored as "A|B|C"); each score plays one of them at random.
+	local function selectedIds()
+		local list = {}
+		for id in tostring(Settings.values.ScoreEffect):gmatch("[^|]+") do
+			if idSet[id] then table.insert(list, id) end
+		end
+		return list
 	end
+	local function isSelected(id)
+		for _, v in ipairs(selectedIds()) do
+			if v == id then return true end
+		end
+		return false
+	end
+	local function override()
+		local list = selectedIds()
+		if #list == 0 then return nil end
+		return list[math.random(#list)]
+	end
+	FX.selectedIds, FX.isSelected, FX.pick = selectedIds, isSelected, override
 	local function dlog() end
 	local function say() end
 
@@ -1490,6 +1505,10 @@ runModule("Score FX", function()
 			template = {}
 			for k, v in pairs(data) do template[k] = v end
 			dlog("PlayScoreEffect " .. describe(data) .. "  mine=" .. tostring(mine))
+			local current = type(data.Item) == "table" and data.Item.Id or data.Item
+			if mine and type(current) == "string" and isSelected(current) then
+				return original(self, data, ...) -- already one of yours (picked in HitGround below)
+			end
 			local ov = override()
 			if ov and mine then
 				local item = Item:Get(ov)
@@ -1513,6 +1532,47 @@ runModule("Score FX", function()
 		return original(self, data, ...)
 	end
 	table.insert(App.cleanups, function() Effect.PlayScoreEffect = original end)
+
+	-- The game plays the equipped effect's sound right before the effect itself, inside HitGround.play,
+	-- so the swap has to happen there: it then plays ONE sound and ONE effect, both of the chosen one.
+	do
+		local hitGround
+		local function findHitGround(modules)
+			for _, m in ipairs(modules) do
+				if m:IsA("ModuleScript") and m.Name == "HitGround" then
+					local ok, result = pcall(require, m)
+					if ok and type(result) == "table" and type(result.play) == "function" then return result end
+				end
+			end
+		end
+		if getloadedmodules then
+			local ok, list = pcall(getloadedmodules)
+			if ok and type(list) == "table" then hitGround = findHitGround(list) end
+		end
+		if not hitGround then
+			local assets = RS:FindFirstChild("Assets")
+			if assets then hitGround = findHitGround(assets:GetDescendants()) end
+		end
+		if hitGround then
+			local originalPlay = hitGround.play
+			hitGround.play = function(data, ...)
+				if type(data) == "table" and not previews[data] and override() then
+					local mine
+					if data.Character ~= nil then
+						mine = isMe(data.Character)
+					else
+						mine = iTouchedIt() and not namesOtherPlayer(data)
+					end
+					if mine then
+						data.ScoreEffect = override()
+						lastOwnEffect, everOwnEffect = os.clock(), true
+					end
+				end
+				return originalPlay(data, ...)
+			end
+			table.insert(App.cleanups, function() hitGround.play = originalPlay end)
+		end
+	end
 
 	-- Fallback (nothing equipped): score remote
 	local remoteConns, remoteCount = {}, 0
@@ -1725,7 +1785,7 @@ runModule("Score FX", function()
 		pcall(function()
 			SoundModule.fromName = function(name, ...)
 				local ov = override()
-				if ov and os.clock() < spoofUntil and idSet[name] and name ~= ov then
+				if ov and os.clock() < spoofUntil and idSet[name] and not isSelected(name) then
 					return function() end
 				end
 				return origFromName(name, ...)
@@ -1759,30 +1819,38 @@ runModule("Score FX page", function()
 	local entries = {}
 	for _, id in ipairs(FX.ids) do table.insert(entries, { key = id, label = shortName(id) }) end
 
-	local picker = ui.selectList(page, 134, 8, function(key) return Settings.values.ScoreEffect == key end, function(entry)
-		if Settings.values.ScoreEffect == entry.key then
-			App:Set("ScoreEffect", "")
-		else
-			App:Set("ScoreEffect", entry.key)
-			if Settings.values.FXPreviewOnSelect and FX.play then FX.play(entry.key) end
+	-- Click effects to add or remove them. Every score plays one of the selected effects at random.
+	local picker = ui.selectList(page, 134, 8, function(key) return FX.isSelected(key) end, function(entry)
+		local list, found = FX.selectedIds(), false
+		for index, id in ipairs(list) do
+			if id == entry.key then
+				table.remove(list, index)
+				found = true
+				break
+			end
 		end
+		if not found then table.insert(list, entry.key) end
+		App:Set("ScoreEffect", table.concat(list, "|"))
+		if not found and Settings.values.FXPreviewOnSelect and FX.play then FX.play(entry.key) end
 	end)
 	picker.setEntries(entries)
 
 	Menu:Watch("ScoreEffect", function()
 		picker.refresh()
-		local id = Settings.values.ScoreEffect
+		local list = FX.selectedIds and FX.selectedIds() or {}
 		if FX.status then
 			current.Text, current.TextColor3 = "unavailable", ui.colors.muted
-		elseif id ~= "" and FX.idSet[id] then
-			current.Text, current.TextColor3 = shortName(id), ui.colors.green
+		elseif #list > 0 then
+			local names = {}
+			for _, id in ipairs(list) do table.insert(names, shortName(id)) end
+			current.Text, current.TextColor3 = #list .. ": " .. table.concat(names, ", "), ui.colors.green
 		else
 			current.Text, current.TextColor3 = "none (" .. #FX.ids .. " effects)", ui.colors.muted
 		end
 	end)
 	App:Connect(previewButton.Activated, function()
-		local id = Settings.values.ScoreEffect
-		if FX.play and id ~= "" and FX.idSet[id] then FX.play(id) end
+		local id = FX.pick and FX.pick()
+		if FX.play and id then FX.play(id) end
 	end)
 	App:Connect(clearButton.Activated, function() App:Set("ScoreEffect", "") end)
 	if FX.status then
@@ -1964,16 +2032,18 @@ runModule("Jersey", function()
 	table.insert(App.cleanups, function() if childConn then childConn:Disconnect() end end)
 end)
 
----------------------------------------------------------------- PLAYER CARD (restyle your on-screen card, only you see it)
+---------------------------------------------------------------- PLAYER CARD (your card shows as the one you pick, only you see it)
+-- The game shows your player card when you score (and a few other moments). It builds that card with
+-- PlayerCardController.PlayerCard.frame{Item, DisplayData, Container}; that call is changed so that
+-- your own card uses the item you picked.
 runModule("Card", function()
 	local ui, page = Menu.ui, Menu.pages.Card.frame
-	local Item, MaidTool, RanksTool, RS = Game.Item, Game.Maid, Game.Ranks, Game.RS
+	local Item, RanksTool, RS = Game.Item, Game.Ranks, Game.RS
 	local statusLabel = ui.note(page, 8, 0, 468, 44)
 	statusLabel.Position = UDim2.new(0, 8, 1, -48)
 	local function setStatus(t) statusLabel.Text = t end
-	local playerGui = player:FindFirstChildOfClass("PlayerGui")
 
-	local entries, items, labels, typeNames, typeUsed = {}, {}, {}, {}, nil
+	local entries, items, labels, typeNames = {}, {}, {}, {}
 	if Item and Item.Type then
 		local typeKey
 		pcall(function()
@@ -1985,7 +2055,6 @@ runModule("Card", function()
 				end
 			end
 		end)
-		typeUsed = typeKey
 		if typeKey then
 			local ok, list = pcall(function() return Item:GetAllFromType(Item.Type[typeKey]) end)
 			if ok and list then
@@ -2002,15 +2071,11 @@ runModule("Card", function()
 	end
 	table.sort(entries, function(a, b) return a.label < b.label end)
 
-	local cardCleanup, hiddenFrame
 	local selected = Settings.values.CardId ~= "" and items[Settings.values.CardId] and Settings.values.CardId or nil
-	local ignoreUntil = 0
 
-	-- The game's own card module (PlayerCardController.PlayerCard): frame{Item, DisplayData, Container}
-	-- picks the right renderer for the card and returns a function that removes it again.
-	local cardLib
-	local function findCardLib()
-		if cardLib then return cardLib end
+	-- The game's own card module
+	local lib
+	do
 		local pool = {}
 		if getloadedmodules then
 			local ok, list = pcall(getloadedmodules)
@@ -2026,166 +2091,114 @@ runModule("Card", function()
 			if m:IsA("ModuleScript") and m.Name == "PlayerCard" then
 				local ok, result = pcall(require, m)
 				if ok and type(result) == "table" and type(result.frame) == "function" then
-					if m.Parent and m.Parent.Name == "PlayerCardController" then cardLib = result return result end
+					if m.Parent and m.Parent.Name == "PlayerCardController" then lib = result break end
 					fallback = fallback or result
 				end
 			end
 		end
-		cardLib = fallback
-		return cardLib
+		lib = lib or fallback
 	end
 
-	-- Cards on screen: the ones with your name, and every card found.
-	local function scanCards()
-		local mine, any = {}, {}
-		local names = { player.Name:upper(), player.DisplayName:upper() }
-		for _, d in ipairs(playerGui:GetDescendants()) do
-			if d.Name == "CardHolder" and d:IsA("GuiObject") and not d:IsDescendantOf(Menu.gui) then
-				table.insert(any, d)
-				local u = d:FindFirstChild("Username")
-				if u and u:IsA("TextLabel") then
-					local text = (u.Text:gsub("<[^>]+>", "")):upper()
-					for _, n in ipairs(names) do
-						if n ~= "" and (text == n or text == "@" .. n or text:find(n, 1, true)) then
-							table.insert(mine, d)
-							break
-						end
+	local function swappedData(newItem, data)
+		local copy = {}
+		for k, v in pairs(data) do copy[k] = v end
+		-- keep your number but show the stat the new card is about (nothing if it has none)
+		local stat = newItem.Metadata and newItem.Metadata.Stat
+		if data.Stat and stat then
+			copy.Stat = { Name = stat, Value = data.Stat.Value }
+		else
+			copy.Stat = nil
+		end
+		return copy
+	end
+
+	if lib then
+		local originalFrame = lib.frame
+		lib.frame = function(args, ...)
+			if selected and type(args) == "table" and type(args.DisplayData) == "table" then
+				local display = args.DisplayData
+				local shownPlayer = display.Player and display.Player.Name
+				-- Only your own score card: it has your name and team info (the "card obtained" popup doesn't)
+				if shownPlayer == player.Name and (display.Team or display.Stat or display.Custom) then
+					local item = items[selected]
+					if item then
+						local copy = {}
+						for k, v in pairs(args) do copy[k] = v end
+						copy.Item = item
+						copy.DisplayData = swappedData(item, display)
+						local ok, result = pcall(originalFrame, copy, ...)
+						if ok then return result end
 					end
 				end
 			end
+			return originalFrame(args, ...)
 		end
-		return mine, any
+		table.insert(App.cleanups, function() lib.frame = originalFrame end)
 	end
 
-	local function numberFrom(text)
-		local n = tostring(text or ""):gsub("<[^>]+>", ""):gsub("[^%d%.%-]", "")
-		return tonumber(n)
-	end
-
-	local function restoreOwnCard()
-		if cardCleanup then pcall(cardCleanup) cardCleanup = nil end
-		if hiddenFrame then
-			local frame = hiddenFrame
-			pcall(function() frame.Visible = true end)
-			hiddenFrame = nil
-		end
-	end
-
-	local function applyCard(entry, auto)
-		local item = items[entry.key]
-		local mine, any = scanCards()
-		-- When you pick by hand and your name isn't found, the first card on screen is used.
-		local holders = #mine > 0 and mine or ((not auto and #any > 0) and any or {})
-		if #holders == 0 then
-			if auto then
-				setStatus("Your saved card (" .. entry.label .. ") will be applied when your card shows up on screen.")
-			elseif #any == 0 then
-				setStatus("No player card is on screen right now. Open the screen that shows your card, then pick again.")
-			else
-				setStatus("Found " .. #any .. " card(s) on screen but none has your name.")
-			end
-			return
-		end
-		local lib = findCardLib()
-		if not (lib and item) then
-			setStatus("The game's card code wasn't found. Rejoin and run the script again.")
-			return
-		end
-
-		local holder = holders[1]
-		local oldFrame = holder.Parent and holder.Parent.Parent
-		local container = oldFrame and oldFrame.Parent
-		if not container then oldFrame, container = holder, holder.Parent end
-		if not container then setStatus("Couldn't read your card's layout.") return end
-
-		local function txt(name)
-			local i = holder:FindFirstChild(name)
-			return i and i:IsA("TextLabel") and i or nil
-		end
-		local avatar = holder:FindFirstChild("Avatar")
-		local stat, statValue = txt("Stat"), txt("StatValue")
+	-- Preview: draws the selected card for a few seconds so you can see it
+	local function preview()
+		if not lib then setStatus("The game's card code wasn't found. Rejoin and run the script again.") return end
+		local item = selected and items[selected]
+		if not item then setStatus("Pick a card first.") return end
 		local data = {
-			Player = { Name = (txt("Username") and txt("Username").Text) or player.Name, Image = avatar and avatar.Image or "" },
+			Player = { Name = player.Name, Image = "" },
+			Custom = { Wins = 100, Losses = 50 },
 		}
-		if stat and statValue and stat.Visible then
-			data.Stat = { Name = stat.Text, Value = numberFrom(statValue.Text) or 0 }
-		end
-		if player.Team then data.Team = { Name = player.Team.Name, Color = player.Team.TeamColor.Color } end
-		local custom = {}
-		local wl, rankIcon = txt("WinsLosses"), holder:FindFirstChild("RankIcon")
-		if wl then
-			local clean = wl.Text:gsub("<[^>]+>", "")
-			local w, l = clean:match("W%s*:%s*([%d,]+).-L%s*:%s*([%d,]+)")
-			custom.Wins, custom.Losses = numberFrom(w), numberFrom(l)
-		end
-		if RanksTool and RanksTool.Data then
-			for k, r in pairs(RanksTool.Data) do
-				if rankIcon and r.Icon == rankIcon.Image then custom.SeasonRank = k end
-			end
-			if custom.SeasonRank == nil then custom.SeasonRank = next(RanksTool.Data) end
-		end
-		data.Custom = custom
+		pcall(function() if lib.playerDisplayFromPlayer then data.Player = lib.playerDisplayFromPlayer(player) end end)
+		pcall(function() if lib.teamDisplayFromPlayer then data.Team = lib.teamDisplayFromPlayer(player) end end)
+		if item.Metadata and item.Metadata.Stat then data.Stat = { Name = item.Metadata.Stat, Value = 999 } end
+		if RanksTool and RanksTool.Data then data.Custom.SeasonRank = next(RanksTool.Data) end
 
-		-- The new card shows up as a new CardHolder: don't react to it
-		ignoreUntil = os.clock() + 2
-		restoreOwnCard()
-		local ok, result = pcall(lib.frame, { Item = item, DisplayData = data, Container = container })
-		if ok then
-			cardCleanup = type(result) == "function" and result or nil
-			-- Hide your original card instead of deleting it, so it can be brought back
-			if oldFrame:IsA("GuiObject") then
-				oldFrame.Visible = false
-				hiddenFrame = oldFrame
-			end
-			setStatus("Showing " .. entry.label .. ". Only you can see it.")
-		else
-			setStatus("That card couldn't be drawn: " .. tostring(result):sub(1, 80))
+		local gui = Instance.new("ScreenGui")
+		gui.Name = "VBL_CardPreview"
+		gui.ResetOnSpawn, gui.DisplayOrder = false, 50
+		gui.Parent = player:WaitForChild("PlayerGui")
+		local holder = Instance.new("Frame")
+		holder.AnchorPoint, holder.Position = Vector2.new(0.5, 0.5), UDim2.fromScale(0.5, 0.5)
+		holder.Size, holder.BackgroundTransparency = UDim2.fromOffset(500, 150), 1
+		holder.Parent = gui
+		local ok, result = pcall(lib.frame, { Item = item, DisplayData = data, Container = holder })
+		if not ok then
+			gui:Destroy()
+			setStatus("That card couldn't be drawn: " .. tostring(result):sub(1, 90))
+			return
 		end
-		ignoreUntil = os.clock() + 1.5
+		setStatus("Previewing " .. labels[selected] .. " for 5 seconds.")
+		task.delay(5, function()
+			if type(result) == "function" then pcall(result) end
+			gui:Destroy()
+		end)
 	end
 
-	local restoreButton = ui.button(page, "Restore my card", 8, 36, 468)
+	local previewButton = ui.button(page, "Preview card", 8, 36, 230)
+	local restoreButton = ui.button(page, "Use my own card", 246, 36, 230)
 	local picker
 	picker = ui.selectList(page, 74, 52, function(key) return selected == key end, function(entry)
 		selected = entry.key
 		App:Set("CardId", entry.key)
 		picker.refresh()
-		applyCard(entry, false)
+		setStatus("Selected " .. entry.label .. ". It shows up whenever the game shows your card, like when you score.")
 	end)
 	picker.setEntries(entries)
 
+	App:Connect(previewButton.Activated, function() pcall(preview) end)
 	App:Connect(restoreButton.Activated, function()
 		selected = nil
 		App:Set("CardId", "")
 		picker.refresh()
-		restoreOwnCard()
 		setStatus("Back to your own card.")
 	end)
 
-	if #entries > 0 then
-		setStatus(selected and ("Saved card: " .. labels[selected] .. ". It is applied whenever your card shows up.")
-			or "Open the screen that shows your card, then pick one to restyle it.")
-		-- Apply the saved card now, and again every time the game draws your card
-		if selected then
-			task.delay(3, function()
-				if App.alive and selected then applyCard({ key = selected, label = labels[selected] }, true) end
-			end)
-		end
-		local queued = false
-		App:Connect(playerGui.DescendantAdded, function(d)
-			if d.Name ~= "CardHolder" or not selected or queued or os.clock() < ignoreUntil then return end
-			queued = true
-			task.delay(0.5, function()
-				queued = false
-				if App.alive and selected and os.clock() >= ignoreUntil then
-					applyCard({ key = selected, label = labels[selected] }, true)
-				end
-			end)
-		end)
+	if #entries == 0 then
+		setStatus("Couldn't find the game's player card list. Rejoin and run the script again.")
+	elseif not lib then
+		setStatus("Couldn't find the game's card code. Rejoin and run the script again.")
+	elseif selected then
+		setStatus("Selected " .. labels[selected] .. ". It shows up whenever the game shows your card, like when you score.")
 	else
-		setStatus("Couldn't find the game's player card list.")
+		setStatus("Pick a card. It shows up whenever the game shows your card, like when you score.")
 	end
-	table.insert(App.cleanups, function() restoreOwnCard() end)
 end)
 
 ---------------------------------------------------------------- AUTO PURPLE (super spike)
