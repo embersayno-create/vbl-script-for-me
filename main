@@ -865,8 +865,8 @@ do
 	numberInput(hitbox, 148, "Hitbox opacity (0-10)", "ExtenderOpacity", 0, 10, 0)
 	slider(hitbox, 182, "ExtenderOpacity", 0, 10, 0)
 	label(hitbox, "How it works", 9, 228, 460).TextColor3 = colors.text
-	note(hitbox, 8, 252, 468, 64).Text = "Puts a green 3D sphere around the ball. When you hit, the ball counts if your swing reaches "
-		.. "inside the sphere. Size is the sphere's radius in studs (5 = 10 studs wide). Your normal reach "
+	note(hitbox, 8, 252, 468, 64).Text = "Puts a green 3D sphere around the ball. When you swing, the ball counts if your body "
+		.. "touches the sphere. Size is the sphere's radius in studs (5 = 10 studs wide). Your normal reach "
 		.. "still works too. Opacity only changes how visible the sphere is."
 	function Menu:SelectPage(name)
 		self.sliderInput = nil
@@ -2482,8 +2482,8 @@ end)
 
 ---------------------------------------------------------------- HITBOX HOOK (makes the green ring the real hit area)
 -- The game checks a hit in ClientHitbox.tryCollidingWithBall: your move makes a box in front of you and the
--- ball counts when that box overlaps it. With the extender on, a ball also counts when any part of that
--- box touches the green sphere around the ball. The game's own rules
+-- ball counts when that box overlaps it. With the extender on, a ball also counts when your body touches
+-- the green sphere around the ball, during a swing. The game's own rules
 -- (your side of the net, distance, hit cooldown) still apply through Physics.canInteract.
 runModule("Hitbox hook", function()
 	local CollectionService = game:GetService("CollectionService")
@@ -2522,11 +2522,15 @@ runModule("Hitbox hook", function()
 		hitbox.tryCollidingWithBall = function(...)
 			local result = originalTry(...)
 			if result or not Settings.values.ExtenderEnabled then return result end
-			local okT, transform = pcall(hitbox.getTransform)
-			if not (okT and transform and transform.CFrame) then return result end
-			-- The swing box touches the green sphere when the box's closest point to the ball centre
-			-- is within the sphere's radius (a true box-against-sphere overlap, like the game's own check).
-			local boxCFrame, half = transform.CFrame, (transform.Size or Vector3.zero) / 2
+						-- Reach = the green sphere, measured from YOUR BODY (not from the swing box, which sticks out
+			-- in front of you and added its own reach on top). The ball counts when your body touches it.
+			local char = player.Character
+			if not char then return result end
+			local root = char:FindFirstChild("HumanoidRootPart")
+			if not root then return result end
+			-- Your body: about 4 wide, 1.5 deep, from your feet (3 below the root) to the top of your head.
+			local boxCFrame = root.CFrame * CFrame.new(0, -0.25, 0)
+			local half = Vector3.new(2, 2.75, 0.75)
 			local radius = Settings.values.ExtenderSize
 			local best, bestDistance
 			for _, ball in ipairs(CollectionService:GetTagged("Ball")) do
