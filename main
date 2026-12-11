@@ -579,11 +579,11 @@ do
 		Position = UDim2.fromOffset(126, 48), Size = UDim2.new(1, -142, 1, -64), BackgroundColor3 = colors.panel,
 	}, window))
 	local pageTitles = {
-		VBL = "Jump Rotation", Game = "Hitbox Extender & Auto Receive", FX = "Score Effects",
-		Jersey = "Jersey (only you see it)", Card = "Player Card (only you see it)", Ball = "Ball Skin (only you see it)", Name = "Name & Level (only you see it)", Avatar = "Copy Avatar (only you see it)",
-		Settings = "Settings",
+		VBL = "Jump Rotation", Game = "Hitbox Extender & Auto Receive", Visual = "",
+		FX = "Score Effects", Jersey = "Jersey", Card = "Player Card", Ball = "Ball Skin",
+		Name = "Name & Level", Avatar = "Copy Avatar", Settings = "Settings",
 	}
-	for index, name in ipairs({ "VBL", "Game", "FX", "Jersey", "Card", "Ball", "Name", "Avatar", "Settings" }) do
+	for index, name in ipairs({ "VBL", "Game", "Visual", "Settings" }) do
 		local nav = make("TextButton", {
 			Text = name, Position = UDim2.fromOffset(8, 10 + (index - 1) * 40),
 			Size = UDim2.new(1, -8, 0, 34), BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
@@ -599,9 +599,48 @@ do
 		else
 			page = make("Frame", { Name = name .. "Page", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 }, card)
 		end
-		label(page, pageTitles[name], 9, 6, 460).TextColor3 = colors.text
+		if pageTitles[name] ~= "" then label(page, pageTitles[name], 9, 6, 460).TextColor3 = colors.text end
 		Menu.pages[name] = { frame = page, nav = nav, marker = marker }
 		App:Connect(nav.Activated, function() Menu:SelectPage(name) end)
+	end
+	do
+		local visual = Menu.pages.Visual.frame
+		local tabs = {
+			{ "FX", "Effects" }, { "Jersey", "Jersey" }, { "Card", "Card" },
+			{ "Ball", "Ball" }, { "Name", "Name" }, { "Avatar", "Avatar" },
+		}
+		Menu.sub = {}
+		local function selectTab(key)
+			for tabKey, tab in pairs(Menu.sub) do
+				local active = tabKey == key
+				tab.frame.Visible = active
+				tab.button.TextColor3 = active and colors.green or colors.muted
+				tab.line.Visible = active
+			end
+		end
+		local width = 1 / #tabs
+		for i, entry in ipairs(tabs) do
+			local key, text = entry[1], entry[2]
+			local button = make("TextButton", {
+				Text = text, Position = UDim2.new(width * (i - 1), i == 1 and 8 or 0, 0, 4),
+				Size = UDim2.new(width, i == 1 and -8 or (i == #tabs and -8 or 0), 0, 30), BackgroundTransparency = 1,
+			}, visual)
+			local line = make("Frame", {
+				AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 2),
+				BackgroundColor3 = colors.green, BorderSizePixel = 0,
+			}, button)
+			local frame = make("Frame", {
+				Name = key .. "Tab", Position = UDim2.fromOffset(0, 38), Size = UDim2.new(1, 0, 1, -38),
+				BackgroundTransparency = 1, Visible = false,
+			}, visual)
+			label(frame, pageTitles[key] .. " (only you see it)", 9, 2, 460).TextColor3 = colors.text
+			Menu.sub[key] = { frame = frame, button = button, line = line }
+			App:Connect(button.Activated, function() selectTab(key) end)
+		end
+		make("Frame", {
+			Position = UDim2.fromOffset(8, 36), Size = UDim2.new(1, -16, 0, 1), BackgroundColor3 = colors.border, BorderSizePixel = 0,
+		}, visual)
+		selectTab("FX")
 	end
 	local vbl = Menu.pages.VBL.frame
 	local settings, hitbox = Menu.pages.Settings.frame, Menu.pages.Game.frame
@@ -1817,7 +1856,7 @@ runModule("Score FX", function()
 end)
 
 runModule("Score FX page", function()
-	local ui, page = Menu.ui, Menu.pages.FX.frame
+	local ui, page = Menu.ui, Menu.sub.FX.frame
 	ui.checkbox(page, 34, "Preview when selecting", "FXPreviewOnSelect")
 	ui.label(page, "Selected", 8, 96, 70, 30)
 	local current = ui.label(page, "", 84, 96, 208, 30)
@@ -1869,7 +1908,7 @@ runModule("Score FX page", function()
 end)
 
 runModule("Jersey", function()
-	local ui, page = Menu.ui, Menu.pages.Jersey.frame
+	local ui, page = Menu.ui, Menu.sub.Jersey.frame
 	local Item, JerseyTool = Game.Item, Game.Jersey
 	local TEAMS = { "Auto", "White Team", "Red Team", "Purple Team", "Orange Team", "Black Team" }
 	local teamIndex = 1
@@ -2121,7 +2160,7 @@ runModule("FX inventory", function()
 end)
 
 runModule("Card", function()
-	local ui, page = Menu.ui, Menu.pages.Card.frame
+	local ui, page = Menu.ui, Menu.sub.Card.frame
 	local Item, RanksTool, RS = Game.Item, Game.Ranks, Game.RS
 	local statusLabel = ui.note(page, 8, 0, 468, 44)
 	statusLabel.Position = UDim2.new(0, 8, 1, -48)
@@ -2414,7 +2453,7 @@ runModule("Card", function()
 end)
 
 runModule("Ball skin", function()
-	local ui, page = Menu.ui, Menu.pages.Ball.frame
+	local ui, page = Menu.ui, Menu.sub.Ball.frame
 	local Item = Game.Item
 	local assets = Game.RS:FindFirstChild("Assets")
 	local folder = assets and assets:FindFirstChild("Ball")
@@ -2604,7 +2643,7 @@ runModule("Hitbox hook", function()
 end)
 
 runModule("Avatar", function()
-	local ui, page = Menu.ui, Menu.pages.Avatar.frame
+	local ui, page = Menu.ui, Menu.sub.Avatar.frame
 	local nameBox = ui.textInput(page, 8, 36, 468, "Roblox username or user id")
 	ui.checkbox(page, 74, "Copy clothes", "AvatarClothes")
 	ui.checkbox(page, 102, "Copy accessories", "AvatarAccessories")
@@ -2850,7 +2889,7 @@ runModule("Avatar", function()
 end)
 
 runModule("Name changer", function()
-	local ui, page = Menu.ui, Menu.pages.Name.frame
+	local ui, page = Menu.ui, Menu.sub.Name.frame
 	ui.label(page, "Name over your head (empty = your real name)", 9, 36, 460, 20)
 	local nameBox = ui.textInput(page, 8, 58, 468, "New name")
 	ui.label(page, "Level (empty = your real level)", 9, 98, 460, 20)
