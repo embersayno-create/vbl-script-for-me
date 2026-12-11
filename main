@@ -266,6 +266,32 @@ do
 	local function ease(alpha)
 		return alpha * alpha * (3 - 2 * alpha)
 	end
+	-- Redirection Jump (and other abilities that steer you mid-air) work by the game turning
+	-- Humanoid.AutoRotate on during the jump. Jump rotation forces AutoRotate off and turns your body
+	-- itself, so the two fought and you got stuck. While the game is redirecting you, jump rotation
+	-- steps aside for the rest of that jump and hands AutoRotate back to the game.
+	local StateModule
+	local function gameState()
+		if StateModule == nil then
+			local ok, m = pcall(function()
+				return require(game:GetService("ReplicatedStorage"):WaitForChild("Common", 5):WaitForChild("State", 5))
+			end)
+			StateModule = ok and type(m) == "table" and m or false
+		end
+		return StateModule or nil
+	end
+	local function redirecting()
+		if Rotation.redirectJump then return true end
+		local State = gameState()
+		if not (State and State.get and State.Id) then return false end
+		local ok, result = pcall(function()
+			return State.get(player, State.Id.Ability, "Current") == "RedirectionJump"
+				or State.get(player, State.Id.Modifier, "RedirectionJump", false) == true
+		end)
+		return ok and result or false
+	end
+	Rotation.redirecting = redirecting
+
 	local function aimRotation()
 		local camera = workspace.CurrentCamera
 		if not camera then return nil end
@@ -294,6 +320,12 @@ do
 		if not root.Parent or humanoid.Health <= 0 or state == states.Seated
 			or state == states.Swimming or state == states.Climbing then
 			self:Stop()
+			return
+		end
+		if lock.yielded or redirecting() then
+			-- The game is steering this jump: stop turning and give AutoRotate back.
+			self:Stop()
+			humanoid.AutoRotate = true
 			return
 		end
 		local grounded = humanoid.FloorMaterial ~= Enum.Material.Air
@@ -353,6 +385,7 @@ do
 				or humanoid:GetState() == states.Jumping then return end
 			self:Stop(true)
 		end
+		if redirecting() then return end
 		local target = aimRotation()
 		if not target then return end
 		self.lastJump = now
@@ -385,7 +418,13 @@ do
 		self.lock = lock
 		humanoid.AutoRotate = false
 		lock.autoRotateConnection = humanoid:GetPropertyChangedSignal("AutoRotate"):Connect(function()
-			if humanoid.AutoRotate then humanoid.AutoRotate = false end
+			if not humanoid.AutoRotate then return end
+			-- If the game turned it on for an ability, let it keep it and stop this jump's rotation.
+			if redirecting() then
+				lock.yielded = true
+				return
+			end
+			humanoid.AutoRotate = false
 		end)
 		lock.stateConnection = humanoid.StateChanged:Connect(function(_, newState)
 			if newState == states.Jumping or newState == states.Freefall then
@@ -2596,6 +2635,50 @@ runModule("Name changer", function()
 			if entry.conn then entry.conn:Disconnect() end
 			if entry.real then pcall(function() label.Text = entry.real end) end
 		end
+	end)
+end)
+
+---------------------------------------------------------------- REDIRECTION JUMP (keeps jump rotation out of its way)
+-- The ability jumps through GameController:PerformJump(isRedirect, ...). When isRedirect is true, jump
+-- rotation stays off until you land, so the game can steer you.
+runModule("Redirection guard", function()
+	local controller = Game.Knit and (function()
+		local ok, c = pcall(function() return Game.Knit.GetController("GameController") end)
+		return ok and c or nil
+	end)()
+	if type(controller) ~= "table" or type(controller.PerformJump) ~= "function" then return end
+	local original = controller.PerformJump
+	controller.PerformJump = function(self, isRedirect, ...)
+		if isRedirect then
+			Rotation.redirectJump = true
+			if Rotation.lock then Rotation.lock.yielded = true end
+		end
+		return original(self, isRedirect, ...)
+	end
+	local landedConnection
+	local function watch(char)
+		if landedConnection then landedConnection:Disconnect() end
+		local humanoid = char and char:WaitForChild("Humanoid", 10)
+		if not humanoid then return end
+		local wasAirborne = false
+		landedConnection = humanoid.StateChanged:Connect(function(_, newState)
+			if newState == Enum.HumanoidStateType.Jumping or newState == Enum.HumanoidStateType.Freefall then
+				wasAirborne = true
+			elseif newState == Enum.HumanoidStateType.Landed and wasAirborne then
+				wasAirborne = false
+				Rotation.redirectJump = nil
+			end
+		end)
+	end
+	if player.Character then task.spawn(watch, player.Character) end
+	App:Connect(player.CharacterAdded, function(char)
+		Rotation.redirectJump = nil
+		watch(char)
+	end)
+	table.insert(App.cleanups, function()
+		controller.PerformJump = original
+		if landedConnection then landedConnection:Disconnect() end
+		Rotation.redirectJump = nil
 	end)
 end)
 
