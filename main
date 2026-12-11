@@ -1675,6 +1675,8 @@ runModule("Score FX", function()
 	local function plainText(lbl) return (lbl.Text:gsub("<[^>]+>", "")):lower() end
 
 	local function saysIScored(txt)
+		local fake = Settings.values.FakeName
+		if fake ~= "" and txt:find(fake:lower() .. " scored", 1, true) then return true end
 		for _, n in ipairs(myNames) do
 			if n ~= "" and txt:find(n .. " scored", 1, true) then return true end
 		end
@@ -2132,6 +2134,7 @@ runModule("Card", function()
 							newDisplay = swappedData(item, newDisplay)
 						end
 					end
+					newDisplay.__vbl = true
 					copy.DisplayData = newDisplay
 					local ok, result = pcall(originalFrame, copy, ...)
 					if ok then return result end
@@ -2140,6 +2143,95 @@ runModule("Card", function()
 			return originalFrame(args, ...)
 		end
 		table.insert(App.cleanups, function() lib.frame = originalFrame end)
+	end
+
+	-- Backup 1: every card renderer fills the card through PlayerCardLib.SetDefaultFrameProps(frame, props).
+	-- If the call above was skipped, your name and picked card are put in here instead.
+	local function isMine(display)
+		local n = type(display) == "table" and type(display.Player) == "table" and display.Player.Name
+		return n == player.Name or n == player.DisplayName
+	end
+	do
+		local cardFolder = RS:FindFirstChild("Assets") and RS.Assets:FindFirstChild("PlayerCard")
+		local libModule = cardFolder and cardFolder:FindFirstChild("PlayerCardLib")
+		local ok, cardLibTable = false, nil
+		if libModule then ok, cardLibTable = pcall(require, libModule) end
+		if ok and type(cardLibTable) == "table" and type(cardLibTable.SetDefaultFrameProps) == "function" then
+			local originalProps = cardLibTable.SetDefaultFrameProps
+			cardLibTable.SetDefaultFrameProps = function(frame, props, ...)
+				if type(props) == "table" and isMine(props.DisplayData) and not props.DisplayData.__vbl then
+					local display = {}
+					for k, v in pairs(props.DisplayData) do display[k] = v end
+					if Settings.values.FakeName ~= "" then
+						display.Player = { Name = Settings.values.FakeName, Image = props.DisplayData.Player.Image }
+					end
+					local newProps = {}
+					for k, v in pairs(props) do newProps[k] = v end
+					if #selectedIds() > 0 and (display.Team or display.Stat or display.Custom) then
+						local item = items[pickRandom()]
+						if item then
+							local md = {}
+							for k, v in pairs(item.Metadata or {}) do md[k] = v end
+							md.Image = md.Image or item.Asset
+							newProps.Metadata = md
+							display = swappedData(item, display)
+						end
+					end
+					newProps.DisplayData = display
+					return originalProps(frame, newProps, ...)
+				end
+				return originalProps(frame, props, ...)
+			end
+			table.insert(App.cleanups, function() cardLibTable.SetDefaultFrameProps = originalProps end)
+		end
+	end
+
+	-- Any text on your screen that shows your real name (cards, "<name> scored!", "<name> aced!", feeds...)
+	-- shows the new name instead. Case is kept: an all-capitals name gets the new name in capitals.
+	do
+		local playerGui = player:WaitForChild("PlayerGui")
+		local function caseless(name)
+			return (name:gsub("%a", function(c) return "[" .. c:lower() .. c:upper() .. "]" end):gsub("[%^%$%(%)%%%.%-%+%*%?]", "%%%0"))
+		end
+		local patterns = {}
+		for _, n in ipairs({ player.Name, player.DisplayName }) do
+			if n ~= "" then table.insert(patterns, caseless(n)) end
+		end
+		local busy, watched = {}, {}
+		local function fix(label)
+			if busy[label] then return end
+			local fake = Settings.values.FakeName
+			if fake == "" then return end
+			local text, changed = label.Text, false
+			for _, pat in ipairs(patterns) do
+				text = text:gsub(pat, function(found)
+					changed = true
+					return (found == found:upper() and found ~= found:lower()) and fake:upper() or fake
+				end)
+			end
+			if changed and text ~= label.Text then
+				busy[label] = true
+				label.Text = text
+				busy[label] = nil
+			end
+		end
+		local function watch(d)
+			if watched[d] or not (d:IsA("TextLabel") or d:IsA("TextButton")) then return end
+			if d:IsDescendantOf(Menu.gui) then return end
+			watched[d] = d:GetPropertyChangedSignal("Text"):Connect(function() fix(d) end)
+			d.Destroying:Once(function()
+				if watched[d] then watched[d]:Disconnect() watched[d] = nil end
+			end)
+			fix(d)
+		end
+		for _, d in ipairs(playerGui:GetDescendants()) do watch(d) end
+		App:Connect(playerGui.DescendantAdded, function(d) task.defer(watch, d) end)
+		JP.fixAllNames = function()
+			for d in pairs(watched) do fix(d) end
+		end
+		table.insert(App.cleanups, function()
+			for _, c in pairs(watched) do c:Disconnect() end
+		end)
 	end
 
 	-- Preview: draws the selected card for a few seconds so you can see it
@@ -2476,6 +2568,7 @@ runModule("Name changer", function()
 
 	local function refreshAll()
 		for label in pairs(hooked) do update(label) end
+		if JP.fixAllNames then JP.fixAllNames() end
 		local v = Settings.values
 		if v.FakeName == "" and v.FakeLevel == "" then
 			statusLabel.Text = "Showing your real name and level."
