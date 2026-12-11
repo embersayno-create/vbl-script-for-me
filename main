@@ -2482,8 +2482,8 @@ end)
 
 ---------------------------------------------------------------- HITBOX HOOK (makes the green ring the real hit area)
 -- The game checks a hit in ClientHitbox.tryCollidingWithBall: your move makes a box in front of you and the
--- ball counts when that box overlaps it. With the extender on, a ball also counts when the centre of that
--- box is inside the green ring (distance to the ball centre <= ring radius). The game's own rules
+-- ball counts when that box overlaps it. With the extender on, a ball also counts when any part of that
+-- box touches the green sphere around the ball. The game's own rules
 -- (your side of the net, distance, hit cooldown) still apply through Physics.canInteract.
 runModule("Hitbox hook", function()
 	local CollectionService = game:GetService("CollectionService")
@@ -2524,12 +2524,19 @@ runModule("Hitbox hook", function()
 			if result or not Settings.values.ExtenderEnabled then return result end
 			local okT, transform = pcall(hitbox.getTransform)
 			if not (okT and transform and transform.CFrame) then return result end
-			local centre = transform.CFrame.Position
+			-- The swing box touches the green sphere when the box's closest point to the ball centre
+			-- is within the sphere's radius (a true box-against-sphere overlap, like the game's own check).
+			local boxCFrame, half = transform.CFrame, (transform.Size or Vector3.zero) / 2
 			local radius = Settings.values.ExtenderSize
 			local best, bestDistance
 			for _, ball in ipairs(CollectionService:GetTagged("Ball")) do
 				if ball:IsA("Model") or ball:IsA("BasePart") then
-					local distance = (ball:GetPivot().Position - centre).Magnitude
+					local p = boxCFrame:PointToObjectSpace(ball:GetPivot().Position)
+					local closest = Vector3.new(
+						math.clamp(p.X, -half.X, half.X),
+						math.clamp(p.Y, -half.Y, half.Y),
+						math.clamp(p.Z, -half.Z, half.Z))
+					local distance = (p - closest).Magnitude
 					if distance <= radius and (not bestDistance or distance < bestDistance) then
 						best, bestDistance = ball, distance
 					end
