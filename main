@@ -55,7 +55,7 @@ local Defaults = {
 	ExtenderEnabled = false, ExtenderSize = 5, ExtenderOpacity = 5,
 	MenuKey = "F1", RotationKey = "X", RotationKeyActive = true,
 	-- JP Hub
-	AutoPurple = false, PurpleNeedCharge = false, PurpleMinCharge = 50, ScoreEffect = "", FXPreviewOnSelect = false,
+	BallSkin = "", AutoPurple = false, PurpleNeedCharge = false, PurpleMinCharge = 50, ScoreEffect = "", FXPreviewOnSelect = false,
 	CardId = "",
 	JerseyId = "", JerseyName = "", JerseyNumber = "", JerseyTeam = 1,
 }
@@ -415,11 +415,10 @@ end
 
 function Extender:Apply(item)
 	local values = Settings.values
-	local diameter = values.ExtenderSize * 1.5 -- the green circle you see
+	-- Size = radius in studs: the ring is exactly the area that counts (see the hit check in HITBOX HOOK).
+	local diameter = values.ExtenderSize * 2
 	local opacity = values.ExtenderOpacity
-	-- The real hit sphere is a bit smaller than the circle, because the player's own hitbox
-	-- adds reach on top of it, so hits land inside the circle and not outside it.
-	item.sphere.Size = Vector3.one * math.max(diameter * 0.75, 1)
+	item.sphere.Size = Vector3.one * diameter
 	item.gui.Size = UDim2.fromScale(diameter, diameter)
 	item.gui.Enabled = opacity > 0
 	-- Opacity 0 = hidden (still works), 10 = solid ring with a light fill.
@@ -432,7 +431,8 @@ function Extender:Build(part)
 	sphere.Name = EXTENDER_NAME
 	sphere.Shape = Enum.PartType.Ball
 	sphere.Transparency = 1
-	sphere.CanCollide, sphere.CanTouch, sphere.CanQuery = false, true, true
+	-- Only a holder for the ring: the game's own hit query must not see it
+	sphere.CanCollide, sphere.CanTouch, sphere.CanQuery = false, false, false
 	sphere.Massless, sphere.Anchored, sphere.CastShadow = true, false, false
 	sphere.CFrame = part.CFrame
 	local weld = Instance.new("WeldConstraint")
@@ -570,10 +570,10 @@ do
 	}, window))
 	local pageTitles = {
 		VBL = "Jump Rotation", Super = "Auto Purple", FX = "Score Effects",
-		Jersey = "Jersey (only you see it)", Card = "Player Card (only you see it)",
+		Jersey = "Jersey (only you see it)", Card = "Player Card (only you see it)", Ball = "Ball Skin (only you see it)",
 		Hitbox = "Hitbox Extender", Settings = "Settings",
 	}
-	for index, name in ipairs({ "VBL", "Super", "FX", "Jersey", "Card", "Hitbox", "Settings" }) do
+	for index, name in ipairs({ "VBL", "Super", "FX", "Jersey", "Card", "Ball", "Hitbox", "Settings" }) do
 		local nav = make("TextButton", {
 			Text = name, Position = UDim2.fromOffset(8, 12 + (index - 1) * 44),
 			Size = UDim2.new(1, -8, 0, 34), BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
@@ -833,9 +833,9 @@ do
 	numberInput(hitbox, 148, "Hitbox opacity (0-10)", "ExtenderOpacity", 0, 10, 0)
 	slider(hitbox, 182, "ExtenderOpacity", 0, 10, 0)
 	label(hitbox, "How it works", 9, 228, 460).TextColor3 = colors.text
-	note(hitbox, 8, 252, 468, 64).Text = "Puts a green ring around the ball. The bigger the size, the more reach you get "
-		.. "(5 = a ring about 10 studs wide). Opacity only changes how visible the ring is. "
-		.. "Turn it off if you wanna play normal."
+	note(hitbox, 8, 252, 468, 64).Text = "Puts a green ring around the ball. When you hit, the ball counts if your swing reaches "
+		.. "inside the ring. Size is the ring's radius in studs (5 = 10 studs wide). Your normal reach "
+		.. "still works too. Opacity only changes how visible the ring is."
 	function Menu:SelectPage(name)
 		self.sliderInput = nil
 		self:CancelCapture()
@@ -1492,9 +1492,6 @@ runModule("Score FX", function()
 	Effect.PlayScoreEffect = function(self, data, ...)
 		if type(data) == "table" and not previews[data] then
 			local mine = scoredByMe(data)
-			-- If the data can't be matched to you but names nobody else, and you were the last to touch the
-			-- ball, it is still your point: your selected effect replaces the one you have equipped.
-			if not mine and override() and not namesOtherPlayer(data) and iTouchedIt() then mine = true end
 			if mine then everOwnEffect = true end
 			if mine or not hasIdentity(data) then
 				lastOwnEffect = os.clock()
@@ -1556,14 +1553,15 @@ runModule("Score FX", function()
 		if hitGround then
 			local originalPlay = hitGround.play
 			hitGround.play = function(data, ...)
-				if type(data) == "table" and not previews[data] and override() then
-					local mine
-					if data.Character ~= nil then
-						mine = isMe(data.Character)
-					else
-						mine = iTouchedIt() and not namesOtherPlayer(data)
-					end
-					if mine then
+				-- The game's own signal says whether the ball landed out (data.IsOutOfBounds).
+				-- Out = nobody scored with it, so none of your effects play: not the one you have equipped and
+				-- not the ones you picked. Only a ball that landed in, and only when the game is playing the
+				-- effect for YOUR character, gets swapped to one of your picks. Other players' points are untouched.
+				if type(data) == "table" and not previews[data] and data.ScoreEffect and override() then
+					local mine = data.Character ~= nil and isMe(data.Character)
+					if data.IsOutOfBounds == true then
+						if mine or data.Character == nil then data.ScoreEffect = nil end
+					elseif mine then
 						data.ScoreEffect = override()
 						lastOwnEffect, everOwnEffect = os.clock(), true
 					end
@@ -1637,6 +1635,8 @@ runModule("Score FX", function()
 	end
 
 	local function onScoreRemote(...)
+		-- Not used: this can't tell a point from a ball you hit out. The "<you> scored!" banner decides instead.
+		do return end
 		if bannerSawMe then return end -- the on-screen banner is the source of truth once seen
 		local args = table.pack(...)
 		dlog("Score remote fired. args: " .. describeArgs(args))
@@ -2071,7 +2071,25 @@ runModule("Card", function()
 	end
 	table.sort(entries, function(a, b) return a.label < b.label end)
 
-	local selected = Settings.values.CardId ~= "" and items[Settings.values.CardId] and Settings.values.CardId or nil
+	-- Several cards can be selected (stored as "A|B|C"); each time your card shows, one is picked at random.
+	local function selectedIds()
+		local list = {}
+		for id in tostring(Settings.values.CardId):gmatch("[^|]+") do
+			if items[id] then table.insert(list, id) end
+		end
+		return list
+	end
+	local function isSelected(id)
+		for _, v in ipairs(selectedIds()) do
+			if v == id then return true end
+		end
+		return false
+	end
+	local function pickRandom()
+		local list = selectedIds()
+		if #list == 0 then return nil end
+		return list[math.random(#list)]
+	end
 
 	-- The game's own card module
 	local lib
@@ -2115,12 +2133,12 @@ runModule("Card", function()
 	if lib then
 		local originalFrame = lib.frame
 		lib.frame = function(args, ...)
-			if selected and type(args) == "table" and type(args.DisplayData) == "table" then
+			if type(args) == "table" and type(args.DisplayData) == "table" and #selectedIds() > 0 then
 				local display = args.DisplayData
 				local shownPlayer = display.Player and display.Player.Name
 				-- Only your own score card: it has your name and team info (the "card obtained" popup doesn't)
 				if shownPlayer == player.Name and (display.Team or display.Stat or display.Custom) then
-					local item = items[selected]
+					local item = items[pickRandom()]
 					if item then
 						local copy = {}
 						for k, v in pairs(args) do copy[k] = v end
@@ -2139,7 +2157,8 @@ runModule("Card", function()
 	-- Preview: draws the selected card for a few seconds so you can see it
 	local function preview()
 		if not lib then setStatus("The game's card code wasn't found. Rejoin and run the script again.") return end
-		local item = selected and items[selected]
+		local pickedId = pickRandom()
+		local item = pickedId and items[pickedId]
 		if not item then setStatus("Pick a card first.") return end
 		local data = {
 			Player = { Name = player.Name, Image = "" },
@@ -2164,27 +2183,44 @@ runModule("Card", function()
 			setStatus("That card couldn't be drawn: " .. tostring(result):sub(1, 90))
 			return
 		end
-		setStatus("Previewing " .. labels[selected] .. " for 5 seconds.")
+		setStatus("Previewing " .. labels[pickedId] .. " for 5 seconds.")
 		task.delay(5, function()
 			if type(result) == "function" then pcall(result) end
 			gui:Destroy()
 		end)
 	end
 
+	local function describeSelection()
+		local list = selectedIds()
+		if #list == 0 then
+			return "Pick one or more cards. Each time the game shows your card (like when you score), one of your picks is shown at random."
+		end
+		local names = {}
+		for _, id in ipairs(list) do table.insert(names, labels[id]) end
+		return #list .. " selected: " .. table.concat(names, ", ") .. ". One is shown at random each time."
+	end
+
 	local previewButton = ui.button(page, "Preview card", 8, 36, 230)
 	local restoreButton = ui.button(page, "Use my own card", 246, 36, 230)
 	local picker
-	picker = ui.selectList(page, 74, 52, function(key) return selected == key end, function(entry)
-		selected = entry.key
-		App:Set("CardId", entry.key)
+	picker = ui.selectList(page, 74, 52, function(key) return isSelected(key) end, function(entry)
+		local list, found = selectedIds(), false
+		for index, id in ipairs(list) do
+			if id == entry.key then
+				table.remove(list, index)
+				found = true
+				break
+			end
+		end
+		if not found then table.insert(list, entry.key) end
+		App:Set("CardId", table.concat(list, "|"))
 		picker.refresh()
-		setStatus("Selected " .. entry.label .. ". It shows up whenever the game shows your card, like when you score.")
+		setStatus(describeSelection())
 	end)
 	picker.setEntries(entries)
 
 	App:Connect(previewButton.Activated, function() pcall(preview) end)
 	App:Connect(restoreButton.Activated, function()
-		selected = nil
 		App:Set("CardId", "")
 		picker.refresh()
 		setStatus("Back to your own card.")
@@ -2194,11 +2230,186 @@ runModule("Card", function()
 		setStatus("Couldn't find the game's player card list. Rejoin and run the script again.")
 	elseif not lib then
 		setStatus("Couldn't find the game's card code. Rejoin and run the script again.")
-	elseif selected then
-		setStatus("Selected " .. labels[selected] .. ". It shows up whenever the game shows your card, like when you score.")
 	else
-		setStatus("Pick a card. It shows up whenever the game shows your card, like when you score.")
+		setStatus(describeSelection())
 	end
+end)
+
+---------------------------------------------------------------- BALL SKIN (only you see it)
+-- The game builds every ball from a model in ReplicatedStorage.Assets.Ball, named after the skin the server
+-- says the ball has. While you are the server, every model in that folder is swapped for a copy of the
+-- skin you pick, so your ball looks like it on your screen. Other players' balls stay normal. The real models are put back when you pick "Normal ball" or close
+-- the script.
+runModule("Ball skin", function()
+	local ui, page = Menu.ui, Menu.pages.Ball.frame
+	local Item = Game.Item
+	local assets = Game.RS:FindFirstChild("Assets")
+	local folder = assets and assets:FindFirstChild("Ball")
+	local statusLabel = ui.note(page, 8, 0, 468, 44)
+	statusLabel.Position = UDim2.new(0, 8, 1, -48)
+	local function setStatus(t) statusLabel.Text = t end
+	if not folder then
+		setStatus("Couldn't find the game's ball skins. Rejoin and run the script again.")
+		return
+	end
+
+	local originals, order = {}, {}
+	for _, child in ipairs(folder:GetChildren()) do
+		if child:IsA("Model") or child:IsA("BasePart") then
+			originals[child.Name] = child
+			table.insert(order, child.Name)
+		end
+	end
+	table.sort(order)
+
+	local function label(name)
+		local ok, item = pcall(function() return Item and Item:Get(name) end)
+		if ok and type(item) == "table" and item.DisplayName then return tostring(item.DisplayName) end
+		return tostring(name)
+	end
+
+	local function restoreAll()
+		for _, child in ipairs(folder:GetChildren()) do
+			if child:GetAttribute("VBLBallSkin") then child:Destroy() end
+		end
+		for _, original in pairs(originals) do
+			if original.Parent ~= folder then original.Parent = folder end
+		end
+	end
+
+	local function swap()
+		local pick = originals[Settings.values.BallSkin]
+		if not pick then return false end
+		for name, original in pairs(originals) do
+			if name ~= "UltraFastModeBall" then
+				local copy = pick:Clone()
+				copy.Name = name
+				copy:SetAttribute("VBLBallSkin", true)
+				original.Parent = nil
+				copy.Parent = folder
+			end
+		end
+		return true
+	end
+
+	-- The game names who served in ReplicatedStorage's "ServedByPlayer" attribute, and the ball for that
+	-- rally is built with that player's skin. Your skin is only used for rallies YOU served; when someone
+	-- else serves, the real models are put back so their ball looks normal.
+	local function servedByMe()
+		local served = Game.RS:GetAttribute("ServedByPlayer")
+		return served == nil or served == "" or served == player.Name
+	end
+
+	local function apply()
+		restoreAll()
+		if originals[Settings.values.BallSkin] and servedByMe() then return swap() end
+		return false
+	end
+	App:Connect(Game.RS:GetAttributeChangedSignal("ServedByPlayer"), apply)
+	App:Connect(Game.RS:GetAttributeChangedSignal("ActiveBall"), apply)
+
+	local entries = {}
+	for _, name in ipairs(order) do
+		if name ~= "UltraFastModeBall" then table.insert(entries, { key = name, label = label(name) }) end
+	end
+	table.sort(entries, function(a, b) return a.label < b.label end)
+
+	local normalButton = ui.button(page, "Normal ball", 8, 36, 468)
+	local picker
+	picker = ui.selectList(page, 74, 52, function(key) return Settings.values.BallSkin == key end, function(entry)
+		App:Set("BallSkin", entry.key)
+		apply()
+		picker.refresh()
+		setStatus("Ball skin: " .. entry.label .. ". It shows on balls you serve, starting with the next serve.")
+	end)
+	picker.setEntries(entries)
+	App:Connect(normalButton.Activated, function()
+		App:Set("BallSkin", "")
+		apply()
+		picker.refresh()
+		setStatus("Back to the normal ball skins.")
+	end)
+
+	if apply() then
+		setStatus("Ball skin: " .. label(Settings.values.BallSkin) .. ". It shows on balls you serve; other players' balls stay normal.")
+	else
+		setStatus("Pick a skin. It shows on balls you serve; other players' balls stay normal. Only you see it.")
+	end
+	table.insert(App.cleanups, function()
+		for _, child in ipairs(folder:GetChildren()) do
+			if child:GetAttribute("VBLBallSkin") then child:Destroy() end
+		end
+		for _, original in pairs(originals) do
+			if original.Parent ~= folder then original.Parent = folder end
+		end
+	end)
+end)
+
+---------------------------------------------------------------- HITBOX HOOK (makes the green ring the real hit area)
+-- The game checks a hit in ClientHitbox.tryCollidingWithBall: your move makes a box in front of you and the
+-- ball counts when that box overlaps it. With the extender on, a ball also counts when the centre of that
+-- box is inside the green ring (distance to the ball centre <= ring radius). The game's own rules
+-- (your side of the net, distance, hit cooldown) still apply through Physics.canInteract.
+runModule("Hitbox hook", function()
+	local CollectionService = game:GetService("CollectionService")
+	local Physics = (function()
+		local ok, m = pcall(function() return require(Game.RS.Common.Physics) end)
+		return ok and m or nil
+	end)()
+	local lib
+	local function find(list)
+		for _, m in ipairs(list) do
+			if m:IsA("ModuleScript") and m.Name == "ClientHitbox" then
+				local ok, r = pcall(require, m)
+				if ok and type(r) == "table" and type(r.new) == "function" then return r end
+			end
+		end
+	end
+	if getloadedmodules then
+		local ok, list = pcall(getloadedmodules)
+		if ok and type(list) == "table" then lib = find(list) end
+	end
+	if not lib then
+		local pool = {}
+		for _, root in ipairs({ game:GetService("ReplicatedFirst"), player:FindFirstChild("PlayerScripts"), Game.RS }) do
+			if root then for _, d in ipairs(root:GetDescendants()) do table.insert(pool, d) end end
+		end
+		lib = find(pool)
+	end
+	if not lib then return end
+
+	local originalNew = lib.new
+	lib.new = function(options, ...)
+		local hitbox = originalNew(options, ...)
+		if type(hitbox) ~= "table" or type(hitbox.tryCollidingWithBall) ~= "function" then return hitbox end
+		local originalTry = hitbox.tryCollidingWithBall
+		local move = type(options) == "table" and options.MovementName or nil
+		hitbox.tryCollidingWithBall = function(...)
+			local result = originalTry(...)
+			if result or not Settings.values.ExtenderEnabled then return result end
+			local okT, transform = pcall(hitbox.getTransform)
+			if not (okT and transform and transform.CFrame) then return result end
+			local centre = transform.CFrame.Position
+			local radius = Settings.values.ExtenderSize
+			local best, bestDistance
+			for _, ball in ipairs(CollectionService:GetTagged("Ball")) do
+				if ball:IsA("Model") or ball:IsA("BasePart") then
+					local distance = (ball:GetPivot().Position - centre).Magnitude
+					if distance <= radius and (not bestDistance or distance < bestDistance) then
+						best, bestDistance = ball, distance
+					end
+				end
+			end
+			if not best then return result end
+			if Physics and Physics.canInteract then
+				local ok, allowed = pcall(Physics.canInteract, player, move, best:GetPivot().Position)
+				if ok and not allowed then return result end
+			end
+			return best
+		end
+		return hitbox
+	end
+	table.insert(App.cleanups, function() lib.new = originalNew end)
 end)
 
 ---------------------------------------------------------------- AUTO PURPLE (super spike)
