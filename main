@@ -50,7 +50,7 @@ local Defaults = {
 	SpinDegrees = 180, SpinSpeed = 16,
 	ExtenderEnabled = false, ExtenderSize = 5, ExtenderOpacity = 5, AutoReceive = false,
 	MenuKey = "F1", RotationKey = "X", RotationKeyActive = true,
-	BallSkin = "", FakeName = "", FakeLevel = "", AutoPurple = false, PurpleNeedCharge = false, PurpleMinCharge = 50, ScoreEffect = "", FXPreviewOnSelect = false,
+	AvatarUser = "", AvatarClothes = true, AvatarAccessories = true, AvatarColors = false, BallSkin = "", FakeName = "", FakeLevel = "", AutoPurple = false, PurpleNeedCharge = false, PurpleMinCharge = 50, ScoreEffect = "", FXPreviewOnSelect = false,
 	CardId = "",
 	JerseyId = "", JerseyName = "", JerseyNumber = "", JerseyTeam = 1,
 }
@@ -580,10 +580,10 @@ do
 	}, window))
 	local pageTitles = {
 		VBL = "Jump Rotation", Game = "Hitbox Extender & Auto Receive", FX = "Score Effects",
-		Jersey = "Jersey (only you see it)", Card = "Player Card (only you see it)", Ball = "Ball Skin (only you see it)", Name = "Name & Level (only you see it)",
+		Jersey = "Jersey (only you see it)", Card = "Player Card (only you see it)", Ball = "Ball Skin (only you see it)", Name = "Name & Level (only you see it)", Avatar = "Copy Avatar (only you see it)",
 		Settings = "Settings",
 	}
-	for index, name in ipairs({ "VBL", "Game", "FX", "Jersey", "Card", "Ball", "Name", "Settings" }) do
+	for index, name in ipairs({ "VBL", "Game", "FX", "Jersey", "Card", "Ball", "Name", "Avatar", "Settings" }) do
 		local nav = make("TextButton", {
 			Text = name, Position = UDim2.fromOffset(8, 10 + (index - 1) * 40),
 			Size = UDim2.new(1, -8, 0, 34), BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
@@ -960,6 +960,29 @@ end
 local function myHumanoid()
 	local c = player.Character
 	return c and c:FindFirstChildOfClass("Humanoid"), c
+end
+
+local function loadedModule(name, test, parentName)
+	local pool, fromLoaded = {}, false
+	if getloadedmodules then
+		local ok, list = pcall(getloadedmodules)
+		if ok and type(list) == "table" then pool, fromLoaded = list, true end
+	end
+	if not fromLoaded then
+		local root = game:GetService("ReplicatedFirst"):FindFirstChild("Controllers")
+		if root then pool = root:GetDescendants() end
+	end
+	local fallback
+	for _, m in ipairs(pool) do
+		if typeof(m) == "Instance" and m:IsA("ModuleScript") and m.Name == name then
+			local ok, result = pcall(require, m)
+			if ok and (not test or test(result)) then
+				if not parentName or (m.Parent and m.Parent.Name == parentName) then return result, m end
+				fallback = fallback or result
+			end
+		end
+	end
+	return fallback
 end
 
 local Game = {}
@@ -1539,23 +1562,9 @@ runModule("Score FX", function()
 	table.insert(App.cleanups, function() Effect.PlayScoreEffect = original end)
 
 	do
-		local hitGround
-		local function findHitGround(modules)
-			for _, m in ipairs(modules) do
-				if m:IsA("ModuleScript") and m.Name == "HitGround" then
-					local ok, result = pcall(require, m)
-					if ok and type(result) == "table" and type(result.play) == "function" then return result end
-				end
-			end
-		end
-		if getloadedmodules then
-			local ok, list = pcall(getloadedmodules)
-			if ok and type(list) == "table" then hitGround = findHitGround(list) end
-		end
-		if not hitGround then
-			local assets = RS:FindFirstChild("Assets")
-			if assets then hitGround = findHitGround(assets:GetDescendants()) end
-		end
+		local hitGround = loadedModule("HitGround", function(r)
+			return type(r) == "table" and type(r.play) == "function"
+		end, "Registry")
 		if hitGround then
 			FX.landingHooked = true
 			local originalPlay = hitGround.play
@@ -2165,30 +2174,9 @@ runModule("Card", function()
 		return list[math.random(#list)]
 	end
 
-	local lib
-	do
-		local pool = {}
-		if getloadedmodules then
-			local ok, list = pcall(getloadedmodules)
-			if ok and type(list) == "table" then pool = list end
-		end
-		if #pool == 0 then
-			for _, root in ipairs({ RS, game:GetService("ReplicatedFirst"), player:FindFirstChild("PlayerScripts") }) do
-				if root then for _, d in ipairs(root:GetDescendants()) do table.insert(pool, d) end end
-			end
-		end
-		local fallback
-		for _, m in ipairs(pool) do
-			if m:IsA("ModuleScript") and m.Name == "PlayerCard" then
-				local ok, result = pcall(require, m)
-				if ok and type(result) == "table" and type(result.frame) == "function" then
-					if m.Parent and m.Parent.Name == "PlayerCardController" then lib = result break end
-					fallback = fallback or result
-				end
-			end
-		end
-		lib = lib or fallback
-	end
+	local lib = loadedModule("PlayerCard", function(r)
+		return type(r) == "table" and type(r.frame) == "function"
+	end, "PlayerCardController")
 
 	local function swappedData(newItem, data)
 		local copy = {}
@@ -2239,12 +2227,17 @@ runModule("Card", function()
 		local n = type(display) == "table" and type(display.Player) == "table" and display.Player.Name
 		return n == player.Name or n == player.DisplayName
 	end
-	do
-		local cardFolder = RS:FindFirstChild("Assets") and RS.Assets:FindFirstChild("PlayerCard")
-		local libModule = cardFolder and cardFolder:FindFirstChild("PlayerCardLib")
-		local ok, cardLibTable = false, nil
-		if libModule then ok, cardLibTable = pcall(require, libModule) end
-		if ok and type(cardLibTable) == "table" and type(cardLibTable.SetDefaultFrameProps) == "function" then
+	task.spawn(function()
+		local cardLibTable
+		for _ = 1, 120 do
+			if not App.alive then return end
+			cardLibTable = getloadedmodules and loadedModule("PlayerCardLib", function(r)
+				return type(r) == "table" and type(r.SetDefaultFrameProps) == "function"
+			end)
+			if cardLibTable then break end
+			task.wait(5)
+		end
+		if cardLibTable then
 			local originalProps = cardLibTable.SetDefaultFrameProps
 			cardLibTable.SetDefaultFrameProps = function(frame, props, ...)
 				if type(props) == "table" and isMine(props.DisplayData) and not props.DisplayData.__vbl then
@@ -2272,7 +2265,7 @@ runModule("Card", function()
 			end
 			table.insert(App.cleanups, function() cardLibTable.SetDefaultFrameProps = originalProps end)
 		end
-	end
+	end)
 
 	do
 		local playerGui = player:WaitForChild("PlayerGui")
@@ -2284,10 +2277,13 @@ runModule("Card", function()
 			if n ~= "" then table.insert(patterns, caseless(n)) end
 		end
 		local busy, watched = {}, {}
+		local realLower, displayLower = player.Name:lower(), player.DisplayName:lower()
 		local function fix(label)
 			if busy[label] then return end
 			local fake = Settings.values.FakeName
 			if fake == "" then return end
+			local lowered = label.Text:lower()
+			if not (lowered:find(realLower, 1, true) or lowered:find(displayLower, 1, true)) then return end
 			local text, changed = label.Text, false
 			for _, pat in ipairs(patterns) do
 				text = text:gsub(pat, function(found)
@@ -2445,42 +2441,50 @@ runModule("Ball skin", function()
 		return tostring(name)
 	end
 
-	local function restoreAll()
-		for _, child in ipairs(folder:GetChildren()) do
-			if child:GetAttribute("VBLBallSkin") then child:Destroy() end
+	local inventoryController
+	local function equippedBall()
+		if not inventoryController then
+			pcall(function() inventoryController = Game.Knit.GetController("InventoryController") end)
 		end
-		for _, original in pairs(originals) do
-			if original.Parent ~= folder then original.Parent = folder end
-		end
+		local id
+		pcall(function()
+			local equipped = inventoryController.Equipped()
+			id = equipped and equipped.Ball
+		end)
+		return (type(id) == "string" and originals[id]) and id or "ClassicBall"
 	end
 
-	local function swap()
-		local pick = originals[Settings.values.BallSkin]
-		if not pick then return false end
-		for name, original in pairs(originals) do
-			if name ~= "UltraFastModeBall" then
-				local copy = pick:Clone()
-				copy.Name = name
-				copy:SetAttribute("VBLBallSkin", true)
-				original.Parent = nil
-				copy.Parent = folder
-			end
-		end
-		return true
-	end
-
-	local function servedByMe()
-		local served = Game.RS:GetAttribute("ServedByPlayer")
-		return served == nil or served == "" or served == player.Name
+	local swapped
+	local function undo()
+		if not swapped then return end
+		if swapped.copy then swapped.copy:Destroy() end
+		if swapped.original then swapped.original.Parent = folder end
+		swapped = nil
 	end
 
 	local function apply()
-		restoreAll()
-		if originals[Settings.values.BallSkin] and servedByMe() then return swap() end
-		return false
+		local pickName = Settings.values.BallSkin
+		local pick = originals[pickName]
+		local target = equippedBall()
+		if swapped and swapped.pick == pickName and swapped.target == target then return pick ~= nil end
+		undo()
+		if not pick or target == pickName or not originals[target] then return pick ~= nil end
+		local copy = pick:Clone()
+		copy.Name = target
+		copy:SetAttribute("VBLBallSkin", true)
+		originals[target].Parent = nil
+		copy.Parent = folder
+		swapped = { pick = pickName, target = target, copy = copy, original = originals[target] }
+		return true
 	end
-	App:Connect(Game.RS:GetAttributeChangedSignal("ServedByPlayer"), apply)
-	App:Connect(Game.RS:GetAttributeChangedSignal("ActiveBall"), apply)
+	local function restoreAll() undo() end
+
+	task.spawn(function()
+		while App.alive do
+			task.wait(3)
+			if App.alive and Settings.values.BallSkin ~= "" then apply() end
+		end
+	end)
 
 	local entries = {}
 	for _, name in ipairs(order) do
@@ -2494,7 +2498,7 @@ runModule("Ball skin", function()
 		App:Set("BallSkin", entry.key)
 		apply()
 		picker.refresh()
-		setStatus("Ball skin: " .. entry.label .. ". It shows on balls you serve, starting with the next serve.")
+		setStatus("Ball skin: " .. entry.label .. ". It shows on balls you serve.")
 	end)
 	picker.setEntries(entries)
 	App:Connect(normalButton.Activated, function()
@@ -2560,26 +2564,9 @@ runModule("Hitbox hook", function()
 		local ok, m = pcall(function() return require(Game.RS.Common.Physics) end)
 		return ok and m or nil
 	end)()
-	local lib
-	local function find(list)
-		for _, m in ipairs(list) do
-			if m:IsA("ModuleScript") and m.Name == "ClientHitbox" then
-				local ok, r = pcall(require, m)
-				if ok and type(r) == "table" and type(r.new) == "function" then return r end
-			end
-		end
-	end
-	if getloadedmodules then
-		local ok, list = pcall(getloadedmodules)
-		if ok and type(list) == "table" then lib = find(list) end
-	end
-	if not lib then
-		local pool = {}
-		for _, root in ipairs({ game:GetService("ReplicatedFirst"), player:FindFirstChild("PlayerScripts"), Game.RS }) do
-			if root then for _, d in ipairs(root:GetDescendants()) do table.insert(pool, d) end end
-		end
-		lib = find(pool)
-	end
+	local lib = loadedModule("ClientHitbox", function(r)
+		return type(r) == "table" and type(r.new) == "function"
+	end)
 	if not lib then return end
 
 	local originalNew = lib.new
@@ -2614,6 +2601,252 @@ runModule("Hitbox hook", function()
 		return hitbox
 	end
 	table.insert(App.cleanups, function() lib.new = originalNew end)
+end)
+
+runModule("Avatar", function()
+	local ui, page = Menu.ui, Menu.pages.Avatar.frame
+	local nameBox = ui.textInput(page, 8, 36, 468, "Roblox username or user id")
+	ui.checkbox(page, 74, "Copy clothes", "AvatarClothes")
+	ui.checkbox(page, 102, "Copy accessories", "AvatarAccessories")
+	ui.checkbox(page, 130, "Copy skin color", "AvatarColors")
+	local copyButton = ui.button(page, "Copy outfit", 8, 168, 230)
+	local restoreButton = ui.button(page, "Restore my outfit", 246, 168, 230)
+	local statusLabel = ui.note(page, 8, 212, 468, 60)
+	local function setStatus(t) statusLabel.Text = t end
+	nameBox.Text = Settings.values.AvatarUser
+	setStatus("Only you see it. Your real outfit is saved first, and \"Restore my outfit\" puts it back.")
+
+	local MARK = "VBLAvatarCopy"
+	local saved, wearing, busy = nil, nil, false
+	local rigCache = {}
+
+	local function isClothing(v) return v:IsA("Clothing") or v:IsA("ShirtGraphic") end
+
+	local function snapshot(char)
+		local snap = { char = char, accessories = {}, clothes = {}, colors = {} }
+		for _, v in ipairs(char:GetChildren()) do
+			if v:IsA("Accessory") and not v:GetAttribute(MARK) then
+				table.insert(snap.accessories, v)
+			elseif isClothing(v) and not v:GetAttribute(MARK) then
+				table.insert(snap.clothes, v)
+			elseif v:IsA("BasePart") then
+				snap.colors[v] = v.Color
+			end
+		end
+		return snap
+	end
+
+	local function buildRig(userId)
+		if rigCache[userId] and rigCache[userId].Parent == nil then return rigCache[userId] end
+		local okDesc, desc = pcall(function() return Players:GetHumanoidDescriptionFromUserId(userId) end)
+		if not (okDesc and desc) then return nil, "couldn't load that user's avatar" end
+		local template = Game.RS:FindFirstChild("Assets")
+		template = template and template:FindFirstChild("Misc")
+		template = template and template:FindFirstChild("EmoteRig")
+		if not template then return nil, "the game's avatar rig wasn't found" end
+		local rig = template:Clone()
+		rig.Name = "VBLAvatarRig"
+		if rig.PrimaryPart then rig.PrimaryPart.Anchored = true end
+		rig:PivotTo(CFrame.new(0, -5000, 0))
+		rig.Parent = Game.RS
+		local ok, err = pcall(function()
+			rig.Humanoid:ApplyDescription(desc, Enum.AssetTypeVerification.Default)
+		end)
+		rig.Parent = nil
+		if not ok then
+			rig:Destroy()
+			return nil, "Roblox refused to build that avatar (" .. tostring(err):sub(1, 60) .. ")"
+		end
+		rigCache[userId] = rig
+		return rig
+	end
+
+	local function findAttachment(char, name)
+		for _, d in ipairs(char:GetDescendants()) do
+			if d:IsA("Attachment") and d.Name == name and d.Parent and d.Parent:IsA("BasePart")
+				and not d:FindFirstAncestorOfClass("Accessory") then
+				return d
+			end
+		end
+	end
+
+	local FALLBACK_PART = {
+		HatAttachment = "Head", HairAttachment = "Head", FaceFrontAttachment = "Head", FaceCenterAttachment = "Head",
+		NeckAttachment = "UpperTorso", BodyFrontAttachment = "UpperTorso", BodyBackAttachment = "UpperTorso",
+		WaistFrontAttachment = "LowerTorso", WaistBackAttachment = "LowerTorso", WaistCenterAttachment = "LowerTorso",
+		LeftCollarAttachment = "UpperTorso", RightCollarAttachment = "UpperTorso",
+		LeftShoulderAttachment = "LeftUpperArm", RightShoulderAttachment = "RightUpperArm",
+	}
+
+	local function wearAccessory(char, source, rig)
+		local acc = source:Clone()
+		local handle = acc:FindFirstChild("Handle")
+		if not (handle and handle:IsA("BasePart")) then acc:Destroy() return false end
+		for _, j in ipairs(handle:GetChildren()) do
+			if j:IsA("JointInstance") or j:IsA("WeldConstraint") then j:Destroy() end
+		end
+		handle.Anchored, handle.CanCollide, handle.CanTouch, handle.CanQuery, handle.Massless = false, false, false, false, true
+		local accAttachment = handle:FindFirstChildOfClass("Attachment")
+		local target, c0, c1
+		if accAttachment then
+			local charAttachment = findAttachment(char, accAttachment.Name)
+			if charAttachment then
+				target, c0, c1 = charAttachment.Parent, charAttachment.CFrame, accAttachment.CFrame
+			end
+		end
+		if not target then
+			local rigHandle = source:FindFirstChild("Handle")
+			local rigWeld = rigHandle and rigHandle:FindFirstChildWhichIsA("JointInstance")
+			local rigPart = rigWeld and (rigWeld.Part0 ~= rigHandle and rigWeld.Part0 or rigWeld.Part1)
+			local partName = rigPart and rigPart.Name or (accAttachment and FALLBACK_PART[accAttachment.Name]) or "Head"
+			local myPart = char:FindFirstChild(partName) or char:FindFirstChild("Head")
+			if not (myPart and rigPart) then
+				if not myPart then acc:Destroy() return false end
+				target, c0, c1 = myPart, CFrame.new(), CFrame.new()
+			else
+				target, c0, c1 = myPart, rigPart.CFrame:ToObjectSpace(rigHandle.CFrame), CFrame.new()
+			end
+		end
+		handle.CFrame = target.CFrame * c0 * c1:Inverse()
+		local weld = Instance.new("Weld")
+		weld.Name = "AccessoryWeld"
+		weld.Part0, weld.Part1, weld.C0, weld.C1 = target, handle, c0, c1
+		weld.Parent = handle
+		acc:SetAttribute(MARK, true)
+		acc.Parent = char
+		return true
+	end
+
+	local function clearCopy(char)
+		for _, v in ipairs(char:GetChildren()) do
+			if v:GetAttribute(MARK) then v:Destroy() end
+		end
+	end
+
+	local function restore()
+		local _, char = myHumanoid()
+		if not (char and saved and saved.char == char) then return false end
+		clearCopy(char)
+		for _, v in ipairs(saved.accessories) do
+			if v.Parent == nil then pcall(function() v.Parent = char end) end
+		end
+		for _, v in ipairs(saved.clothes) do
+			if v.Parent == nil then pcall(function() v.Parent = char end) end
+		end
+		for part, color in pairs(saved.colors) do
+			if part.Parent then part.Color = color end
+		end
+		return true
+	end
+
+	local function wear(userId)
+		local hum, char = myHumanoid()
+		if not (hum and char) then return false, "no character" end
+		local rig, err = buildRig(userId)
+		if not rig then return false, err end
+		if not (saved and saved.char == char) then saved = snapshot(char) end
+		restore()
+		local v = Settings.values
+		local counts = { clothes = 0, accessories = 0 }
+		if v.AvatarClothes then
+			local newClothes = {}
+			for _, c in ipairs(rig:GetChildren()) do
+				if isClothing(c) then table.insert(newClothes, c) end
+			end
+			if #newClothes > 0 then
+				for _, c in ipairs(saved.clothes) do c.Parent = nil end
+				for _, c in ipairs(newClothes) do
+					local copy = c:Clone()
+					copy:SetAttribute(MARK, true)
+					copy.Parent = char
+					counts.clothes += 1
+				end
+			end
+		end
+		if v.AvatarAccessories then
+			local list = {}
+			for _, a in ipairs(rig:GetChildren()) do
+				if a:IsA("Accessory") then table.insert(list, a) end
+			end
+			if #list > 0 then
+				for _, a in ipairs(saved.accessories) do a.Parent = nil end
+				for _, a in ipairs(list) do
+					if wearAccessory(char, a, rig) then counts.accessories += 1 end
+				end
+				if counts.accessories == 0 then
+					for _, a in ipairs(saved.accessories) do a.Parent = char end
+				end
+			end
+		end
+		if v.AvatarColors then
+			for _, part in ipairs(rig:GetChildren()) do
+				if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+					local mine = char:FindFirstChild(part.Name)
+					if mine and mine:IsA("BasePart") then mine.Color = part.Color end
+				end
+			end
+		end
+		return true, counts
+	end
+
+	local function copyOutfit(input, quiet)
+		if busy then return end
+		input = (input or ""):match("^%s*(.-)%s*$")
+		if input == "" then setStatus("Type a Roblox username or user id first.") return end
+		local v = Settings.values
+		if not (v.AvatarClothes or v.AvatarAccessories or v.AvatarColors) then setStatus("Turn on at least one thing to copy.") return end
+		busy = true
+		task.spawn(function()
+			setStatus("Loading " .. input .. "'s avatar...")
+			local userId = tonumber(input)
+			if not userId then
+				local ok, id = pcall(function() return Players:GetUserIdFromNameAsync(input) end)
+				userId = ok and id or nil
+			end
+			if not userId then
+				setStatus("Couldn't find a user called " .. input .. ".")
+				busy = false
+				return
+			end
+			local ok, result = wear(userId)
+			if ok then
+				wearing = userId
+				App:Set("AvatarUser", input)
+				local parts = {}
+				if v.AvatarClothes then table.insert(parts, result.clothes .. " clothing") end
+				if v.AvatarAccessories then table.insert(parts, result.accessories .. " accessories") end
+				if v.AvatarColors then table.insert(parts, "skin color") end
+				setStatus("Wearing " .. input .. "'s outfit (" .. table.concat(parts, ", ") .. "). Only you see it.")
+			else
+				setStatus("Couldn't copy that outfit: " .. tostring(result))
+			end
+			busy = false
+		end)
+	end
+
+	App:Connect(copyButton.Activated, function() copyOutfit(nameBox.Text) end)
+	App:Connect(nameBox.FocusLost, function(enter) if enter then copyOutfit(nameBox.Text) end end)
+	App:Connect(restoreButton.Activated, function()
+		wearing = nil
+		App:Set("AvatarUser", "")
+		if restore() then setStatus("Back to your own outfit.") else setStatus("Nothing to restore.") end
+	end)
+	App:Connect(player.CharacterAdded, function(char)
+		saved = nil
+		if not wearing then return end
+		char:WaitForChild("Humanoid", 10)
+		task.wait(2)
+		if App.alive and wearing and char.Parent then copyOutfit(Settings.values.AvatarUser) end
+	end)
+	if Settings.values.AvatarUser ~= "" then
+		task.delay(3, function()
+			if App.alive then copyOutfit(Settings.values.AvatarUser) end
+		end)
+	end
+	table.insert(App.cleanups, function()
+		pcall(restore)
+		for _, rig in pairs(rigCache) do pcall(function() rig:Destroy() end) end
+	end)
 end)
 
 runModule("Name changer", function()
@@ -2861,28 +3094,9 @@ local function purpleValue(real)
 end
 
 runModule("Auto Purple", function()
-	local function find(modules)
-		for _, module in ipairs(modules) do
-			if module:IsA("ModuleScript") then
-				local ok, result = pcall(require, module)
-				if ok and type(result) == "table" and type(rawget(result, "getSpecialChargeSpringed")) == "function" then
-					return result
-				end
-			end
-		end
-	end
-	local lib
-	if getloadedmodules then
-		local ok, modules = pcall(getloadedmodules)
-		if ok and type(modules) == "table" then lib = find(modules) end
-	end
-	if not lib then
-		local pool = {}
-		for _, root in ipairs({ game:GetService("ReplicatedStorage"), game:GetService("ReplicatedFirst"), player:FindFirstChild("PlayerScripts") }) do
-			if root then for _, d in ipairs(root:GetDescendants()) do table.insert(pool, d) end end
-		end
-		lib = find(pool)
-	end
+	local lib = loadedModule("StyleSpecial", function(r)
+		return type(r) == "table" and type(rawget(r, "getSpecialChargeSpringed")) == "function"
+	end)
 	if lib then
 		local original = lib.getSpecialChargeSpringed
 		lib.getSpecialChargeSpringed = function(...) return purpleValue(original(...)) end
