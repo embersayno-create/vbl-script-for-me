@@ -11,7 +11,7 @@ local player = Players.LocalPlayer
 local environment = getgenv and getgenv() or _G
 local SESSION_KEY = "VBLJumpRotationSession"
 local EXTENDER_NAME = "VBL_HitboxExtender" -- the sphere welded to each ball
-local RING_COLOR = Color3.fromRGB(165, 235, 110) -- pale green ring, like a hitbox outline
+local RING_COLOR = Color3.fromRGB(60, 255, 90) -- green hitbox sphere
 
 if environment[SESSION_KEY] then environment[SESSION_KEY]() end
 -- Shut down a standalone JP Hub if one is still running, so nothing gets hooked twice.
@@ -55,7 +55,7 @@ local Defaults = {
 	ExtenderEnabled = false, ExtenderSize = 5, ExtenderOpacity = 5,
 	MenuKey = "F1", RotationKey = "X", RotationKeyActive = true,
 	-- JP Hub
-	BallSkin = "", AutoPurple = false, PurpleNeedCharge = false, PurpleMinCharge = 50, ScoreEffect = "", FXPreviewOnSelect = false,
+	BallSkin = "", FakeName = "", FakeLevel = "", AutoPurple = false, PurpleNeedCharge = false, PurpleMinCharge = 50, ScoreEffect = "", FXPreviewOnSelect = false,
 	CardId = "",
 	JerseyId = "", JerseyName = "", JerseyNumber = "", JerseyTeam = 1,
 }
@@ -415,50 +415,28 @@ end
 
 function Extender:Apply(item)
 	local values = Settings.values
-	-- Size = radius in studs: the ring is exactly the area that counts (see the hit check in HITBOX HOOK).
+	-- Size = radius in studs: the sphere is exactly the area that counts (see the hit check in HITBOX HOOK).
 	local diameter = values.ExtenderSize * 2
 	local opacity = values.ExtenderOpacity
 	item.sphere.Size = Vector3.one * diameter
-	item.gui.Size = UDim2.fromScale(diameter, diameter)
-	item.gui.Enabled = opacity > 0
-	-- Opacity 0 = hidden (still works), 10 = solid ring with a light fill.
-	item.ring.Transparency = 1 - opacity * 0.1
-	item.fill.BackgroundTransparency = 1 - opacity * 0.016
+	-- A faint green force-field bubble with a brighter rim. Opacity 0 = hidden (still works), 10 = strongest.
+	item.sphere.Transparency = opacity > 0 and (1 - opacity * 0.06) or 1
 end
 
 function Extender:Build(part)
 	local sphere = Instance.new("Part")
 	sphere.Name = EXTENDER_NAME
 	sphere.Shape = Enum.PartType.Ball
-	sphere.Transparency = 1
-	-- Only a holder for the ring: the game's own hit query must not see it
+	sphere.Color = RING_COLOR
+	sphere.Material = Enum.Material.ForceField
+	-- Only shows the area: the game's own hit query must not see it
 	sphere.CanCollide, sphere.CanTouch, sphere.CanQuery = false, false, false
 	sphere.Massless, sphere.Anchored, sphere.CastShadow = true, false, false
 	sphere.CFrame = part.CFrame
 	local weld = Instance.new("WeldConstraint")
 	weld.Part0, weld.Part1 = part, sphere
 	weld.Parent = sphere
-	-- The visible ring: a camera-facing circle, so it reads as a thin outline like a hitbox sphere.
-	local gui = Instance.new("BillboardGui")
-	gui.Name = "Ring"
-	gui.Adornee = sphere
-	gui.AlwaysOnTop = true
-	gui.LightInfluence = 0
-	gui.ResetOnSpawn = false
-	gui.Parent = sphere
-	local fill = Instance.new("Frame")
-	fill.Size = UDim2.fromScale(1, 1)
-	fill.BackgroundColor3 = RING_COLOR
-	fill.BorderSizePixel = 0
-	fill.Parent = gui
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0.5, 0)
-	corner.Parent = fill
-	local ring = Instance.new("UIStroke")
-	ring.Color = RING_COLOR
-	ring.Thickness = 1.5
-	ring.Parent = fill
-	local item = { part = part, sphere = sphere, gui = gui, fill = fill, ring = ring }
+	local item = { part = part, sphere = sphere }
 	self:Apply(item)
 	sphere.Parent = part.Parent
 	return item
@@ -570,12 +548,12 @@ do
 	}, window))
 	local pageTitles = {
 		VBL = "Jump Rotation", Super = "Auto Purple", FX = "Score Effects",
-		Jersey = "Jersey (only you see it)", Card = "Player Card (only you see it)", Ball = "Ball Skin (only you see it)",
+		Jersey = "Jersey (only you see it)", Card = "Player Card (only you see it)", Ball = "Ball Skin (only you see it)", Name = "Name & Level (only you see it)",
 		Hitbox = "Hitbox Extender", Settings = "Settings",
 	}
-	for index, name in ipairs({ "VBL", "Super", "FX", "Jersey", "Card", "Ball", "Hitbox", "Settings" }) do
+	for index, name in ipairs({ "VBL", "Super", "FX", "Jersey", "Card", "Ball", "Name", "Hitbox", "Settings" }) do
 		local nav = make("TextButton", {
-			Text = name, Position = UDim2.fromOffset(8, 12 + (index - 1) * 44),
+			Text = name, Position = UDim2.fromOffset(8, 10 + (index - 1) * 40),
 			Size = UDim2.new(1, -8, 0, 34), BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
 		}, sidebar)
 		local marker = make("Frame", { Size = UDim2.new(0, 2, 1, 0), BackgroundColor3 = colors.green }, nav)
@@ -833,9 +811,9 @@ do
 	numberInput(hitbox, 148, "Hitbox opacity (0-10)", "ExtenderOpacity", 0, 10, 0)
 	slider(hitbox, 182, "ExtenderOpacity", 0, 10, 0)
 	label(hitbox, "How it works", 9, 228, 460).TextColor3 = colors.text
-	note(hitbox, 8, 252, 468, 64).Text = "Puts a green ring around the ball. When you hit, the ball counts if your swing reaches "
-		.. "inside the ring. Size is the ring's radius in studs (5 = 10 studs wide). Your normal reach "
-		.. "still works too. Opacity only changes how visible the ring is."
+	note(hitbox, 8, 252, 468, 64).Text = "Puts a green 3D sphere around the ball. When you hit, the ball counts if your swing reaches "
+		.. "inside the sphere. Size is the sphere's radius in studs (5 = 10 studs wide). Your normal reach "
+		.. "still works too. Opacity only changes how visible the sphere is."
 	function Menu:SelectPage(name)
 		self.sliderInput = nil
 		self:CancelCapture()
@@ -2133,20 +2111,30 @@ runModule("Card", function()
 	if lib then
 		local originalFrame = lib.frame
 		lib.frame = function(args, ...)
-			if type(args) == "table" and type(args.DisplayData) == "table" and #selectedIds() > 0 then
+			if type(args) == "table" and type(args.DisplayData) == "table" then
 				local display = args.DisplayData
 				local shownPlayer = display.Player and display.Player.Name
-				-- Only your own score card: it has your name and team info (the "card obtained" popup doesn't)
-				if shownPlayer == player.Name and (display.Team or display.Stat or display.Custom) then
-					local item = items[pickRandom()]
-					if item then
-						local copy = {}
-						for k, v in pairs(args) do copy[k] = v end
-						copy.Item = item
-						copy.DisplayData = swappedData(item, display)
-						local ok, result = pcall(originalFrame, copy, ...)
-						if ok then return result end
+				if shownPlayer == player.Name or shownPlayer == player.DisplayName then
+					local copy = {}
+					for k, v in pairs(args) do copy[k] = v end
+					local newDisplay = {}
+					for k, v in pairs(display) do newDisplay[k] = v end
+					-- Your name from the Name page replaces your real one on every card of yours
+					local fake = Settings.values.FakeName
+					if fake ~= "" then
+						newDisplay.Player = { Name = fake, Image = display.Player.Image }
 					end
+					-- Only your own score card (it has team or stat info) swaps to one of your picked cards
+					if #selectedIds() > 0 and (display.Team or display.Stat or display.Custom) then
+						local item = items[pickRandom()]
+						if item then
+							copy.Item = item
+							newDisplay = swappedData(item, newDisplay)
+						end
+					end
+					copy.DisplayData = newDisplay
+					local ok, result = pcall(originalFrame, copy, ...)
+					if ok then return result end
 				end
 			end
 			return originalFrame(args, ...)
@@ -2165,6 +2153,7 @@ runModule("Card", function()
 			Custom = { Wins = 100, Losses = 50 },
 		}
 		pcall(function() if lib.playerDisplayFromPlayer then data.Player = lib.playerDisplayFromPlayer(player) end end)
+		if Settings.values.FakeName ~= "" then data.Player = { Name = Settings.values.FakeName, Image = data.Player.Image } end
 		pcall(function() if lib.teamDisplayFromPlayer then data.Team = lib.teamDisplayFromPlayer(player) end end)
 		if item.Metadata and item.Metadata.Stat then data.Stat = { Name = item.Metadata.Stat, Value = 999 } end
 		if RanksTool and RanksTool.Data then data.Custom.SeasonRank = next(RanksTool.Data) end
@@ -2410,6 +2399,111 @@ runModule("Hitbox hook", function()
 		return hitbox
 	end
 	table.insert(App.cleanups, function() lib.new = originalNew end)
+end)
+
+---------------------------------------------------------------- NAME & LEVEL (only you see it)
+-- The name and level over your head are a BillboardGui called "Nametag" on your character
+-- (PlayerName, and Container.PlayerLvl which the game fills as "Lvl 153 - "). The text is replaced with
+-- yours and put back whenever the game redraws it.
+runModule("Name changer", function()
+	local ui, page = Menu.ui, Menu.pages.Name.frame
+	ui.label(page, "Name over your head (empty = your real name)", 9, 36, 460, 20)
+	local nameBox = ui.textInput(page, 8, 58, 468, "New name")
+	ui.label(page, "Level (empty = your real level)", 9, 98, 460, 20)
+	local levelBox = ui.textInput(page, 8, 120, 468, "New level, for example 999")
+	local applyButton = ui.button(page, "Apply", 8, 162, 230)
+	local resetButton = ui.button(page, "Use my real name and level", 246, 162, 230)
+	local statusLabel = ui.note(page, 8, 204, 468, 50)
+	nameBox.Text = Settings.values.FakeName
+	levelBox.Text = Settings.values.FakeLevel
+
+	local hooked = {} -- [TextLabel] = { real text, connection }
+
+	local function wanted(label)
+		local v = Settings.values
+		if label.Name == "PlayerName" then
+			return v.FakeName ~= "" and v.FakeName or nil
+		elseif label.Name == "PlayerLvl" then
+			return v.FakeLevel ~= "" and ("Lvl " .. v.FakeLevel .. " - ") or nil
+		end
+	end
+
+	local function update(label)
+		local entry = hooked[label]
+		if not entry then return end
+		local text = wanted(label)
+		entry.busy = true
+		if text then
+			if label.Text ~= text then label.Text = text end
+		elseif entry.real and label.Text ~= entry.real then
+			label.Text = entry.real
+		end
+		entry.busy = false
+	end
+
+	local function hook(label)
+		if hooked[label] or not label:IsA("TextLabel") then return end
+		if label.Name ~= "PlayerName" and label.Name ~= "PlayerLvl" then return end
+		local entry = { real = label.Text }
+		hooked[label] = entry
+		entry.conn = label:GetPropertyChangedSignal("Text"):Connect(function()
+			if entry.busy then return end
+			local text = wanted(label)
+			if label.Text ~= text then entry.real = label.Text end -- the game changed it: remember the real one
+			update(label)
+		end)
+		App:Connect(label.Destroying, function()
+			if entry.conn then entry.conn:Disconnect() end
+			hooked[label] = nil
+		end)
+		update(label)
+	end
+
+	local function watchCharacter(char)
+		local function scan(tag)
+			for _, d in ipairs(tag:GetDescendants()) do hook(d) end
+			App:Connect(tag.DescendantAdded, hook)
+		end
+		for _, d in ipairs(char:GetDescendants()) do
+			if d.Name == "Nametag" and d:IsA("BillboardGui") then scan(d) end
+		end
+		App:Connect(char.DescendantAdded, function(d)
+			if d.Name == "Nametag" and d:IsA("BillboardGui") then task.defer(scan, d) end
+		end)
+	end
+	if player.Character then watchCharacter(player.Character) end
+	App:Connect(player.CharacterAdded, watchCharacter)
+
+	local function refreshAll()
+		for label in pairs(hooked) do update(label) end
+		local v = Settings.values
+		if v.FakeName == "" and v.FakeLevel == "" then
+			statusLabel.Text = "Showing your real name and level."
+		else
+			statusLabel.Text = "Showing " .. (v.FakeName ~= "" and v.FakeName or "your real name")
+				.. (v.FakeLevel ~= "" and (" at Lvl " .. v.FakeLevel) or "") .. " over your head. Only you see it."
+		end
+	end
+
+	local function apply()
+		App:Set("FakeName", (nameBox.Text:match("^%s*(.-)%s*$")))
+		App:Set("FakeLevel", (levelBox.Text:match("^%s*(.-)%s*$")))
+		refreshAll()
+	end
+	App:Connect(applyButton.Activated, apply)
+	App:Connect(nameBox.FocusLost, function(enter) if enter then apply() end end)
+	App:Connect(levelBox.FocusLost, function(enter) if enter then apply() end end)
+	App:Connect(resetButton.Activated, function()
+		nameBox.Text, levelBox.Text = "", ""
+		apply()
+	end)
+	refreshAll()
+	table.insert(App.cleanups, function()
+		for label, entry in pairs(hooked) do
+			if entry.conn then entry.conn:Disconnect() end
+			if entry.real then pcall(function() label.Text = entry.real end) end
+		end
+	end)
 end)
 
 ---------------------------------------------------------------- AUTO PURPLE (super spike)
