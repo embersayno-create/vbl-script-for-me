@@ -1,6 +1,3 @@
--- VBL client framework + JP Hub features, all in the VBL menu. Paste and run this entire file.
--- Requires the same executor APIs as the original scripts.
--- JP Hub pages (Score FX, Jersey, Card) are client-side only: other players don't see them.
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -10,11 +7,10 @@ local GuiService = game:GetService("GuiService")
 local player = Players.LocalPlayer
 local environment = getgenv and getgenv() or _G
 local SESSION_KEY = "VBLJumpRotationSession"
-local EXTENDER_NAME = "VBL_HitboxExtender" -- the sphere welded to each ball
-local RING_COLOR = Color3.fromRGB(60, 255, 90) -- green hitbox sphere
+local EXTENDER_NAME = "VBL_HitboxExtender"
+local RING_COLOR = Color3.fromRGB(60, 255, 90)
 
 if environment[SESSION_KEY] then environment[SESSION_KEY]() end
--- Shut down a standalone JP Hub if one is still running, so nothing gets hooked twice.
 for _, name in ipairs({ "JPHubCleanup", "ScoreFXCleanup" }) do
 	if environment[name] then pcall(environment[name]) end
 	environment[name] = nil
@@ -52,22 +48,19 @@ local MODES = { "Snap", "Smooth", "Spin", "Custom", "Shiftlock", "Free" }
 local Defaults = {
 	JumpRotationEnabled = true, ShiftlockEnabled = false, RotationMode = "Snap", CustomTurnSpeed = 16,
 	SpinDegrees = 180, SpinSpeed = 16,
-	ExtenderEnabled = false, ExtenderSize = 5, ExtenderOpacity = 5,
+	ExtenderEnabled = false, ExtenderSize = 5, ExtenderOpacity = 5, AutoReceive = false,
 	MenuKey = "F1", RotationKey = "X", RotationKeyActive = true,
-	-- JP Hub
 	BallSkin = "", FakeName = "", FakeLevel = "", AutoPurple = false, PurpleNeedCharge = false, PurpleMinCharge = 50, ScoreEffect = "", FXPreviewOnSelect = false,
 	CardId = "",
 	JerseyId = "", JerseyName = "", JerseyNumber = "", JerseyTeam = 1,
 }
 
--- Settings: one source of truth, compatible with the original JSON file.
 local Settings = { values = table.clone(Defaults), dirty = false }
 do
 	Settings.path = "VBLJumpRotation_" .. player.UserId .. ".json"
 	Settings.cacheKey = "VBLJumpRotationConfig_" .. player.UserId
 	local saved = environment[Settings.cacheKey]
 	if readfile and isfile then
-		-- File access and JSON decoding can fail independently of game state.
 		local ok, result = pcall(function()
 			if isfile(Settings.path) then return HttpService:JSONDecode(readfile(Settings.path)) end
 			return nil
@@ -133,7 +126,6 @@ end
 function Settings:Queue()
 	if not App.alive then return end
 	self.dirty = true
-	-- Coalesce slider changes into at most one write per quarter second.
 	if self.pending then return end
 	self.pending = task.delay(0.25, function()
 		self.pending = nil
@@ -151,7 +143,6 @@ function App:Set(key, value, keepHeld)
 	Settings:Queue()
 end
 
--- Character: event-driven references, including a cached head for receive checks.
 local Character = { connections = {} }
 
 function Character:Clear()
@@ -183,7 +174,6 @@ function Character:GetReceiveFrame()
 	return nil
 end
 
--- Ball tracker: discover once, then update only when a model changes.
 local Balls = { entries = {}, list = {} }
 
 function Balls:Add(model)
@@ -208,7 +198,10 @@ function Balls:Add(model)
 		entry.refreshQueued = true
 		task.defer(function()
 			entry.refreshQueued = false
-			if self.entries[model] == entry then refresh() end
+			if self.entries[model] == entry then
+				refresh()
+				if self.changed then self.changed() end
+			end
 		end)
 	end
 	table.insert(entry.connections, model.DescendantAdded:Connect(function(descendant)
@@ -238,7 +231,6 @@ function Balls:Destroy()
 	for model in pairs(self.entries) do self:Remove(model) end
 end
 
--- Input adapter: resolves VirtualInputManager only when a feature needs it.
 local Input = {}
 
 function Input:Get()
@@ -252,7 +244,6 @@ function Input:Shiftlock()
 	self:Get():SendKeyEvent(false, Enum.KeyCode.LeftShift, false, game)
 end
 
--- Rotation: one render callback owns pending, turning, holding, and landing.
 local Rotation = { lastJump = -math.huge, bindingName = SESSION_KEY .. "_Rotation" }
 do
 	local JUMP_COOLDOWN = 0.18
@@ -266,10 +257,6 @@ do
 	local function ease(alpha)
 		return alpha * alpha * (3 - 2 * alpha)
 	end
-	-- Redirection Jump (and other abilities that steer you mid-air) work by the game turning
-	-- Humanoid.AutoRotate on during the jump. Jump rotation forces AutoRotate off and turns your body
-	-- itself, so the two fought and you got stuck. While the game is redirecting you, jump rotation
-	-- steps aside for the rest of that jump and hands AutoRotate back to the game.
 	local StateModule
 	local function gameState()
 		if StateModule == nil then
@@ -284,7 +271,6 @@ do
 	local function redirecting()
 		local started = Rotation.redirectJump
 		if started then
-			-- Over once you're back on the ground (or after 4 seconds, whatever happens)
 			local humanoid = Character.humanoid
 			local grounded = humanoid and humanoid.FloorMaterial ~= Enum.Material.Air
 			if os.clock() - started > 4 or (grounded and os.clock() - started > 0.4) then
@@ -295,7 +281,6 @@ do
 		end
 		return false
 	end
-	-- Only asked when the game itself switches AutoRotate on mid-jump (a mid-air Redirection Jump)
 	local function abilityRedirecting()
 		local State = gameState()
 		if not (State and State.get and State.Id) then return false end
@@ -305,7 +290,6 @@ do
 		return ok and result or false
 	end
 	Rotation.redirecting = redirecting
-	-- Only redirect jumps that went through GameController:PerformJump (see REDIRECTION JUMP) count above.
 
 	local function aimRotation()
 		local camera = workspace.CurrentCamera
@@ -323,7 +307,6 @@ do
 		lock.stateConnection:Disconnect()
 		lock.autoRotateConnection:Disconnect()
 		if lock.humanoid.Parent then
-			-- Preserve the original script's landing behavior.
 			lock.humanoid.AutoRotate = landed or lock.oldAutoRotate
 		end
 	end
@@ -338,7 +321,6 @@ do
 			return
 		end
 		if lock.yielded or redirecting() then
-			-- The game is steering this jump: stop turning and give AutoRotate back.
 			self:Stop()
 			humanoid.AutoRotate = true
 			return
@@ -356,7 +338,6 @@ do
 		if lock.mode == "Free" or lock.mode == "Shiftlock" then
 			if lock.landed then self:Stop(true); return end
 			if lock.mode == "Free" then
-				-- Apply the captured jump aim first, then follow the camera.
 				if lock.applied then rotation = aimRotation() or lock.target end
 			elseif not lock.applied then
 				Input:Shiftlock()
@@ -421,7 +402,6 @@ do
 			jumpStarted = state == states.Jumping or state == states.Freefall,
 		}
 		if mode == "Spin" then
-			-- Complete the requested spin amount, then settle to the captured aim.
 			local amount = math.rad(values.SpinDegrees)
 			local direction = delta < 0 and -1 or 1
 			local spinDelta = direction * amount
@@ -434,7 +414,6 @@ do
 		humanoid.AutoRotate = false
 		lock.autoRotateConnection = humanoid:GetPropertyChangedSignal("AutoRotate"):Connect(function()
 			if not humanoid.AutoRotate then return end
-			-- If the game turned it on for an ability, let it keep it and stop this jump's rotation.
 			if redirecting() or abilityRedirecting() then
 				lock.yielded = true
 				return
@@ -455,10 +434,7 @@ do
 	end
 end
 
--- Hitbox extender: a sphere welded to every ball, drawn as a thin green ring with a faint fill.
--- The number is the reach in studs (radius): 5 = a ring about 10 studs wide.
--- Only runs a Heartbeat loop while it is enabled.
-local Extender = { spheres = {} } -- [ball entry] = { part, sphere, gui, fill, ring }
+local Extender = { spheres = {} }
 
 function Extender:Remove(entry)
 	local item = self.spheres[entry]
@@ -469,11 +445,9 @@ end
 
 function Extender:Apply(item)
 	local values = Settings.values
-	-- Size = radius in studs: the sphere is exactly the area that counts (see the hit check in HITBOX HOOK).
 	local diameter = values.ExtenderSize * 2
 	local opacity = values.ExtenderOpacity
 	item.sphere.Size = Vector3.one * diameter
-	-- A faint green force-field bubble with a brighter rim. Opacity 0 = hidden (still works), 10 = strongest.
 	item.sphere.Transparency = opacity > 0 and (1 - opacity * 0.06) or 1
 end
 
@@ -483,7 +457,6 @@ function Extender:Build(part)
 	sphere.Shape = Enum.PartType.Ball
 	sphere.Color = RING_COLOR
 	sphere.Material = Enum.Material.ForceField
-	-- Only shows the area: the game's own hit query must not see it
 	sphere.CanCollide, sphere.CanTouch, sphere.CanQuery = false, false, false
 	sphere.Massless, sphere.Anchored, sphere.CastShadow = true, false, false
 	sphere.CFrame = part.CFrame
@@ -517,7 +490,13 @@ end
 
 function Extender:Sync()
 	if App.alive and Settings.values.ExtenderEnabled then
-		if not self.connection then self.connection = RunService.Heartbeat:Connect(function() self:Update() end) end
+		if not self.connection then
+			local elapsed = 0
+			self.connection = RunService.Heartbeat:Connect(function(dt)
+				elapsed += dt
+				if elapsed >= 0.5 then elapsed = 0; self:Update() end
+			end)
+		end
 		self:Update()
 		for _, item in pairs(self.spheres) do self:Apply(item) end
 	else
@@ -531,7 +510,6 @@ function Extender:Destroy()
 	for entry in pairs(self.spheres) do self:Remove(entry) end
 end
 
--- Menu: shared widgets keep layout and input handling in one place.
 local Menu = { refreshers = {}, bindings = {}, pages = {} }
 App.menu = Menu
 do
@@ -601,23 +579,41 @@ do
 		Position = UDim2.fromOffset(126, 48), Size = UDim2.new(1, -142, 1, -64), BackgroundColor3 = colors.panel,
 	}, window))
 	local pageTitles = {
-		VBL = "Jump Rotation", Super = "Auto Purple", FX = "Score Effects",
+		VBL = "Jump Rotation", Game = "Hitbox Extender & Auto Receive", FX = "Score Effects",
 		Jersey = "Jersey (only you see it)", Card = "Player Card (only you see it)", Ball = "Ball Skin (only you see it)", Name = "Name & Level (only you see it)",
-		Hitbox = "Hitbox Extender", Settings = "Settings",
+		Settings = "Settings",
 	}
-	for index, name in ipairs({ "VBL", "Super", "FX", "Jersey", "Card", "Ball", "Name", "Hitbox", "Settings" }) do
+	for index, name in ipairs({ "VBL", "Game", "FX", "Jersey", "Card", "Ball", "Name", "Settings" }) do
 		local nav = make("TextButton", {
 			Text = name, Position = UDim2.fromOffset(8, 10 + (index - 1) * 40),
 			Size = UDim2.new(1, -8, 0, 34), BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left,
 		}, sidebar)
 		local marker = make("Frame", { Size = UDim2.new(0, 2, 1, 0), BackgroundColor3 = colors.green }, nav)
-		local page = make("Frame", { Name = name .. "Page", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 }, card)
+		local page
+		if name == "Game" then
+			page = make("ScrollingFrame", {
+				Name = "GamePage", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+				CanvasSize = UDim2.fromOffset(0, 720), ScrollBarThickness = 4, ScrollBarImageColor3 = colors.green,
+				ScrollingDirection = Enum.ScrollingDirection.Y,
+			}, card)
+		else
+			page = make("Frame", { Name = name .. "Page", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 }, card)
+		end
 		label(page, pageTitles[name], 9, 6, 460).TextColor3 = colors.text
 		Menu.pages[name] = { frame = page, nav = nav, marker = marker }
 		App:Connect(nav.Activated, function() Menu:SelectPage(name) end)
 	end
 	local vbl = Menu.pages.VBL.frame
-	local settings, hitbox = Menu.pages.Settings.frame, Menu.pages.Hitbox.frame
+	local settings, hitbox = Menu.pages.Settings.frame, Menu.pages.Game.frame
+	make("Frame", {
+		Position = UDim2.fromOffset(8, 354), Size = UDim2.new(1, -16, 0, 1), BackgroundColor3 = colors.green,
+		BackgroundTransparency = 0.6, BorderSizePixel = 0,
+	}, hitbox)
+	Menu.purpleFrame = make("Frame", {
+		Name = "AutoPurple", Position = UDim2.fromOffset(0, 360), Size = UDim2.new(1, 0, 0, 350),
+		BackgroundTransparency = 1,
+	}, hitbox)
+	label(Menu.purpleFrame, "Auto Purple", 9, 6, 460).TextColor3 = colors.text
 	local function checkbox(parent, y, text, key, getter, setter)
 		local row = make("TextButton", {
 			Text = "", Position = UDim2.fromOffset(8, y), Size = UDim2.new(1, -16, 0, 28), BackgroundTransparency = 1,
@@ -661,7 +657,6 @@ do
 		end)
 		return input
 	end
-	-- Free text box in the menu's style (used by the JP pages).
 	local function textInput(parent, x, y, width, placeholder)
 		local box = stroke(make("TextBox", {
 			Text = "", PlaceholderText = placeholder, PlaceholderColor3 = colors.muted,
@@ -672,7 +667,6 @@ do
 		make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, box)
 		return box
 	end
-	-- Wrapped status text.
 	local function note(parent, x, y, width, height)
 		return make("TextLabel", {
 			Text = "", Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(width, height),
@@ -680,8 +674,6 @@ do
 			TextWrapped = true, TextSize = 12, TextColor3 = colors.muted,
 		}, parent)
 	end
-	-- Searchable selection list. isSelected(key) decides highlighting; onPick(entry) runs on click.
-	-- entries = { { key = ..., label = ... }, ... }; bottom = space left free under the list.
 	local function selectList(parent, y, bottom, isSelected, onPick)
 		local search = textInput(parent, 8, y, 468, "Search...")
 		local list = stroke(make("ScrollingFrame", {
@@ -826,7 +818,6 @@ do
 	end)
 	bindRow(settings, 46, "Menu toggle", "MenuKey")
 	label(settings, "Click the key box, then press a key.\nEscape cancels the change.", 9, 92, 470, 44)
-	-- Generic slider bound to a setting. decimals = how many decimal places the value keeps.
 	local function slider(parent, y, key, minimum, maximum, decimals)
 		local hit = make("TextButton", {
 			Text = "", Position = UDim2.fromOffset(8, y), Size = UDim2.new(1, -16, 0, 28), BackgroundTransparency = 1,
@@ -858,16 +849,17 @@ do
 			end
 		end)
 	end
-	-- Hitbox Extender page
 	checkbox(hitbox, 36, "Enable Hitbox Extender", "ExtenderEnabled")
 	numberInput(hitbox, 74, "Hitbox size (1-30)", "ExtenderSize", 1, 30, 0)
 	slider(hitbox, 108, "ExtenderSize", 1, 30, 0)
 	numberInput(hitbox, 148, "Hitbox opacity (0-10)", "ExtenderOpacity", 0, 10, 0)
 	slider(hitbox, 182, "ExtenderOpacity", 0, 10, 0)
-	label(hitbox, "How it works", 9, 228, 460).TextColor3 = colors.text
-	note(hitbox, 8, 252, 468, 64).Text = "Puts a green 3D sphere around the ball. When you swing, the ball counts if your body "
+	checkbox(hitbox, 218, "Auto Receive (receives when the ball is in your hitbox)", "AutoReceive")
+	label(hitbox, "How it works", 9, 256, 460).TextColor3 = colors.text
+	note(hitbox, 8, 278, 468, 64).Text = "Puts a green 3D sphere around the ball. When you swing, the ball counts if your body "
 		.. "touches the sphere. Size is the sphere's radius in studs (5 = 10 studs wide). Your normal reach "
-		.. "still works too. Opacity only changes how visible the sphere is."
+		.. "still works too. Opacity only changes how visible the sphere is. Auto Receive does a receive "
+		.. "when the ball enters your hitbox (the sphere's size, or normal reach with it off), timed to your ping."
 	function Menu:SelectPage(name)
 		self.sliderInput = nil
 		self:CancelCapture()
@@ -935,7 +927,6 @@ do
 		if ended(Menu.sliderInput) then Menu.sliderInput = nil end
 		if ended(Menu.dragInput) then Menu.dragInput = nil end
 	end)
-	-- Widgets shared with the JP Hub pages below.
 	Menu.ui = {
 		make = make, stroke = stroke, label = label, button = button, checkbox = checkbox,
 		numberInput = numberInput, slider = slider, textInput = textInput, note = note, selectList = selectList, colors = colors,
@@ -943,7 +934,6 @@ do
 	Menu:SelectPage("VBL")
 end
 
--- Composition root: feature communication and lifecycle stay here.
 function App:Changed(key)
 	if key == "RotationMode" or (key == "JumpRotationEnabled" and not Settings.values[key]) then
 		Rotation:Stop()
@@ -960,10 +950,6 @@ end
 
 Balls.changed = function() Extender:Sync() end
 
----------------------------------------------------------------- JP HUB
--- Everything below is the JP Hub feature set, drawn into the VBL menu pages (FX, Jersey, Card).
--- JP Hub's own window, tabs and RightShift toggle are gone; the VBL menu key opens everything.
--- JP Hub's jump spin is dropped: use Jump Rotation > Mode: Spin (set Spin amount to 360 for the JP default).
 local JP = { reapplyJersey = function() end }
 
 local function runModule(name, fn)
@@ -976,7 +962,6 @@ local function myHumanoid()
 	return c and c:FindFirstChildOfClass("Humanoid"), c
 end
 
--- Game modules (all optional: VBL keeps working if the executor can't require them).
 local Game = {}
 do
 	local RS = game:GetService("ReplicatedStorage")
@@ -995,7 +980,6 @@ do
 	Game.Effect = Game.Knit and try(function() return Game.Knit.GetController("EffectController") end)
 end
 
----------------------------------------------------------------- SCORE FX (logic)
 local FX = { ids = {}, idSet = {}, status = nil }
 
 runModule("Score FX", function()
@@ -1007,7 +991,7 @@ runModule("Score FX", function()
 	local RS = game:GetService("ReplicatedStorage")
 	local Debris = game:GetService("Debris")
 	local C = {
-		SOUND_MODE = "auto",          -- "auto" = direct sound id, then the game's Sound module; "raw"; "game"
+		SOUND_MODE = "auto",
 		LOG_ALL_REMOTES = false,
 		SCORE_REMOTE_NAMES = { "score", "goal" },
 		SCORE_REMOTE_IGNORE = { "board" },
@@ -1028,7 +1012,6 @@ runModule("Score FX", function()
 		PREVIEW_DEFAULTS = { PlayTime = 5, IsPreview = false },
 	}
 
-	-- Effect list
 	local ids, idSet = {}, {}
 	for _, it in Item:GetAllFromType(Item.Type.ScoreEffect) do
 		table.insert(ids, it.Id)
@@ -1037,7 +1020,6 @@ runModule("Score FX", function()
 	table.sort(ids)
 	FX.ids, FX.idSet = ids, idSet
 
-	-- Several effects can be selected (stored as "A|B|C"); each score plays one of them at random.
 	local function selectedIds()
 		local list = {}
 		for id in tostring(Settings.values.ScoreEffect):gmatch("[^|]+") do
@@ -1060,7 +1042,6 @@ runModule("Score FX", function()
 	local function dlog() end
 	local function say() end
 
-	-- Sound
 	local function collectSounds(tbl, out, depth)
 		depth = depth or 0
 		if depth > 4 then return out end
@@ -1135,7 +1116,6 @@ runModule("Score FX", function()
 		playGameSound(item, meta, origin)
 	end
 
-	-- Preview / play
 	local previews = setmetatable({}, { __mode = "k" })
 	local template
 	local identitySet = {}
@@ -1201,7 +1181,6 @@ runModule("Score FX", function()
 	end
 	FX.play = play
 
-	-- Identity
 	local lastOwnEffect, everOwnEffect, lastOtherEffect, spoofUntil = 0, false, 0, 0
 
 	local function isMe(v)
@@ -1227,7 +1206,6 @@ runModule("Score FX", function()
 		return false
 	end
 
-	-- True when the effect data clearly names a different player (so it is theirs, not yours)
 	local function namesOtherPlayer(data)
 		for _, key in ipairs(C.IDENTITY_KEYS) do
 			local v = data[key]
@@ -1253,7 +1231,6 @@ runModule("Score FX", function()
 		return false
 	end
 
-	-- Ball / net / goal tracking
 	local function nameHit(inst, list)
 		local cur = inst
 		for _ = 1, 8 do
@@ -1519,7 +1496,6 @@ runModule("Score FX", function()
 		return lastToucher == player and (os.clock() - lastTouchTime) <= C.HIT_WINDOW
 	end
 
-	-- Hook: the game plays an effect for you -> swap in the selected one
 	local original = Effect.PlayScoreEffect
 	Effect.PlayScoreEffect = function(self, data, ...)
 		if type(data) == "table" and not previews[data] then
@@ -1536,7 +1512,7 @@ runModule("Score FX", function()
 			dlog("PlayScoreEffect " .. describe(data) .. "  mine=" .. tostring(mine))
 			local current = type(data.Item) == "table" and data.Item.Id or data.Item
 			if mine and type(current) == "string" and isSelected(current) then
-				return original(self, data, ...) -- already one of yours (picked in HitGround below)
+				return original(self, data, ...)
 			end
 			local ov = override()
 			if ov and mine then
@@ -1546,7 +1522,7 @@ runModule("Score FX", function()
 					for k, v in pairs(data) do copy[k] = v end
 					copy.Item = (type(data.Item) == "string") and ov or item
 					spoofUntil = os.clock() + 0.75
-					do -- the effect's own sound always plays
+					do
 						local pos = typeof(data.Origin) == "Vector3" and data.Origin or nil
 						if not pos then
 							local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
@@ -1562,8 +1538,6 @@ runModule("Score FX", function()
 	end
 	table.insert(App.cleanups, function() Effect.PlayScoreEffect = original end)
 
-	-- The game plays the equipped effect's sound right before the effect itself, inside HitGround.play,
-	-- so the swap has to happen there: it then plays ONE sound and ONE effect, both of the chosen one.
 	do
 		local hitGround
 		local function findHitGround(modules)
@@ -1583,12 +1557,9 @@ runModule("Score FX", function()
 			if assets then hitGround = findHitGround(assets:GetDescendants()) end
 		end
 		if hitGround then
+			FX.landingHooked = true
 			local originalPlay = hitGround.play
 			hitGround.play = function(data, ...)
-				-- The game's own signal says whether the ball landed out (data.IsOutOfBounds).
-				-- Out = nobody scored with it, so none of your effects play: not the one you have equipped and
-				-- not the ones you picked. Only a ball that landed in, and only when the game is playing the
-				-- effect for YOUR character, gets swapped to one of your picks. Other players' points are untouched.
 				if type(data) == "table" and not previews[data] and data.ScoreEffect and override() then
 					local mine = data.Character ~= nil and isMe(data.Character)
 					if data.IsOutOfBounds == true then
@@ -1604,7 +1575,6 @@ runModule("Score FX", function()
 		end
 	end
 
-	-- Fallback (nothing equipped): score remote
 	local remoteConns, remoteCount = {}, 0
 	local lastFallback = 0
 	local bannerSawMe = false
@@ -1667,15 +1637,14 @@ runModule("Score FX", function()
 	end
 
 	local function onScoreRemote(...)
-		-- Not used: this can't tell a point from a ball you hit out. The "<you> scored!" banner decides instead.
 		do return end
-		if bannerSawMe then return end -- the on-screen banner is the source of truth once seen
+		if bannerSawMe then return end
 		local args = table.pack(...)
 		dlog("Score remote fired. args: " .. describeArgs(args))
 		if not override() then dlog("Skipped: no effect selected") return end
 		if scorerIsSomeoneElse(args) then dlog("Skipped: remote names another player") return end
 		if not iTouchedIt() then dlog("Skipped: you weren't the last one to touch the ball") return end
-		spoofUntil = os.clock() + 1.5 -- keep the equipped effect's sound quiet
+		spoofUntil = os.clock() + 1.5
 		local spot = scoreSpot()
 		if spot then
 			local dist, goalName = goalDistance(spot)
@@ -1721,7 +1690,6 @@ runModule("Score FX", function()
 	for _, d in ipairs(RS:GetDescendants()) do watchRemote(d) end
 	App:Connect(RS.DescendantAdded, watchRemote)
 
-	-- Banner ("<you> scored!")
 	local myNames = { player.Name:lower(), player.DisplayName:lower() }
 	local bannerLabels, bannerState, bannerConns = {}, {}, {}
 	local playerGui = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui")
@@ -1750,9 +1718,10 @@ runModule("Score FX", function()
 
 	local function onBanner()
 		bannerSawMe = true
+		if FX.landingHooked then return end
 		local ov = override()
 		if not ov then dlog("Banner: you scored, but no effect is selected") return end
-		spoofUntil = os.clock() + 1.5 -- keep the equipped effect's sound quiet
+		spoofUntil = os.clock() + 1.5
 		local stamp = os.clock()
 		if stamp - lastFallback < 2 then return end
 		local function fire()
@@ -1783,7 +1752,7 @@ runModule("Score FX", function()
 
 	local function watchBanner(inst, initial)
 		if not App.alive or bannerConns[inst] or not inst:IsA("TextLabel") then return end
-		if inst:IsDescendantOf(Menu.gui) then return end -- never react to our own menu text
+		if inst:IsDescendantOf(Menu.gui) then return end
 		local function consider()
 			if plainText(inst):find("scored", 1, true) then
 				bannerLabels[inst] = true
@@ -1813,7 +1782,6 @@ runModule("Score FX", function()
 		for lbl in pairs(bannerLabels) do checkLabel(lbl) end
 	end)
 
-	-- Mute the game's own sound for the effect being replaced
 	local origFromName = SoundModule and SoundModule.fromName
 	if type(origFromName) == "function" then
 		pcall(function()
@@ -1839,7 +1807,6 @@ runModule("Score FX", function()
 
 end)
 
----------------------------------------------------------------- SCORE FX (page)
 runModule("Score FX page", function()
 	local ui, page = Menu.ui, Menu.pages.FX.frame
 	ui.checkbox(page, 34, "Preview when selecting", "FXPreviewOnSelect")
@@ -1853,7 +1820,6 @@ runModule("Score FX page", function()
 	local entries = {}
 	for _, id in ipairs(FX.ids) do table.insert(entries, { key = id, label = shortName(id) }) end
 
-	-- Click effects to add or remove them. Every score plays one of the selected effects at random.
 	local picker = ui.selectList(page, 134, 8, function(key) return FX.isSelected(key) end, function(entry)
 		local list, found = FX.selectedIds(), false
 		for index, id in ipairs(list) do
@@ -1893,7 +1859,6 @@ runModule("Score FX page", function()
 	end
 end)
 
----------------------------------------------------------------- JERSEY (wear any jersey, only you see it)
 runModule("Jersey", function()
 	local ui, page = Menu.ui, Menu.pages.Jersey.frame
 	local Item, JerseyTool = Game.Item, Game.Jersey
@@ -1984,7 +1949,7 @@ runModule("Jersey", function()
 	local picker
 	picker = ui.selectList(page, 112, 40, function(key) return choice ~= nil and choice.id == key end, function(entry)
 		if choice and choice.id == entry.key then
-			choice = nil -- picking it again turns it off
+			choice = nil
 			App:Set("JerseyId", "")
 			picker.refresh()
 			JP.reapplyJersey()
@@ -2002,7 +1967,6 @@ runModule("Jersey", function()
 	end)
 	picker.setEntries(entries)
 
-	-- Load the saved jersey, name, number and team
 	do
 		local saved = Settings.values
 		nameBox.Text, numberBox.Text = saved.JerseyName, saved.JerseyNumber
@@ -2035,7 +1999,6 @@ runModule("Jersey", function()
 	else
 		setStatus("Pick a jersey. Pick it again to go back to yours.")
 	end
-	-- Put the saved jersey back on every time the script runs
 	if choice then
 		task.delay(1.5, function()
 			if App.alive and choice and apply(choice.id) then
@@ -2066,10 +2029,88 @@ runModule("Jersey", function()
 	table.insert(App.cleanups, function() if childConn then childConn:Disconnect() end end)
 end)
 
----------------------------------------------------------------- PLAYER CARD (your card shows as the one you pick, only you see it)
--- The game shows your player card when you score (and a few other moments). It builds that card with
--- PlayerCardController.PlayerCard.frame{Item, DisplayData, Container}; that call is changed so that
--- your own card uses the item you picked.
+runModule("FX inventory", function()
+	if not (Game.Knit and Game.Item) then return end
+	task.spawn(function()
+	local ic
+	for _ = 1, 20 do
+		pcall(function() ic = Game.Knit.GetController("InventoryController") end)
+		if ic and ic.Inventory ~= nil then break end
+		ic = nil
+		task.wait(0.5)
+	end
+	if not ic then return end
+	local added = {}
+	local function readInventory()
+		local cell = ic.Inventory
+		if type(cell) == "table" and type(cell.get) == "function" then return cell:get() end
+		return cell()
+	end
+	local function writeInventory(t)
+		local cell = ic.Inventory
+		if type(cell) == "table" and type(cell.set) == "function" then return cell:set(t) end
+		return cell(t)
+	end
+
+	local function sync()
+		if not App.alive then return end
+		local ok, current = pcall(readInventory)
+		if not ok then return end
+		local inventory = table.clone(current or {})
+		local wanted, changed = {}, false
+		local v = Settings.values
+		local picks = {}
+		for _, key in ipairs({ "ScoreEffect", "CardId" }) do
+			for id in tostring(v[key]):gmatch("[^|]+") do table.insert(picks, id) end
+		end
+		table.insert(picks, v.JerseyId)
+		table.insert(picks, v.BallSkin)
+		for _, id in ipairs(picks) do
+			if id ~= "" then
+				local ok, item = pcall(function() return Game.Item:Get(id) end)
+				if ok and item then wanted[id] = true end
+			end
+		end
+		for id in pairs(added) do
+			if not wanted[id] then
+				if inventory[id] == 1 then inventory[id] = nil end
+				added[id] = nil
+				changed = true
+			end
+		end
+		for id in pairs(wanted) do
+			if not inventory[id] then
+				inventory[id] = 1
+				added[id] = true
+				changed = true
+			end
+		end
+		if changed then pcall(writeInventory, inventory) end
+	end
+	FX.syncInventory = sync
+
+	pcall(function()
+		local service = Game.Knit.GetService("InventoryService")
+		if service and service.InventoryChanged then
+			App:Connect(service.InventoryChanged, function() task.defer(sync) end)
+		end
+	end)
+	for _, key in ipairs({ "ScoreEffect", "CardId", "JerseyId", "BallSkin" }) do
+		Menu:Watch(key, function() task.defer(sync) end)
+	end
+	sync()
+	table.insert(App.cleanups, function()
+		pcall(function()
+			local inventory = table.clone(readInventory() or {})
+			for id in pairs(added) do
+				if inventory[id] == 1 then inventory[id] = nil end
+			end
+			writeInventory(inventory)
+		end)
+	end)
+	end)
+end)
+
 runModule("Card", function()
 	local ui, page = Menu.ui, Menu.pages.Card.frame
 	local Item, RanksTool, RS = Game.Item, Game.Ranks, Game.RS
@@ -2105,7 +2146,6 @@ runModule("Card", function()
 	end
 	table.sort(entries, function(a, b) return a.label < b.label end)
 
-	-- Several cards can be selected (stored as "A|B|C"); each time your card shows, one is picked at random.
 	local function selectedIds()
 		local list = {}
 		for id in tostring(Settings.values.CardId):gmatch("[^|]+") do
@@ -2125,7 +2165,6 @@ runModule("Card", function()
 		return list[math.random(#list)]
 	end
 
-	-- The game's own card module
 	local lib
 	do
 		local pool = {}
@@ -2154,7 +2193,6 @@ runModule("Card", function()
 	local function swappedData(newItem, data)
 		local copy = {}
 		for k, v in pairs(data) do copy[k] = v end
-		-- keep your number but show the stat the new card is about (nothing if it has none)
 		local stat = newItem.Metadata and newItem.Metadata.Stat
 		if data.Stat and stat then
 			copy.Stat = { Name = stat, Value = data.Stat.Value }
@@ -2175,12 +2213,10 @@ runModule("Card", function()
 					for k, v in pairs(args) do copy[k] = v end
 					local newDisplay = {}
 					for k, v in pairs(display) do newDisplay[k] = v end
-					-- Your name from the Name page replaces your real one on every card of yours
 					local fake = Settings.values.FakeName
 					if fake ~= "" then
 						newDisplay.Player = { Name = fake, Image = display.Player.Image }
 					end
-					-- Only your own score card (it has team or stat info) swaps to one of your picked cards
 					if #selectedIds() > 0 and (display.Team or display.Stat or display.Custom) then
 						local item = items[pickRandom()]
 						if item then
@@ -2199,8 +2235,6 @@ runModule("Card", function()
 		table.insert(App.cleanups, function() lib.frame = originalFrame end)
 	end
 
-	-- Backup 1: every card renderer fills the card through PlayerCardLib.SetDefaultFrameProps(frame, props).
-	-- If the call above was skipped, your name and picked card are put in here instead.
 	local function isMine(display)
 		local n = type(display) == "table" and type(display.Player) == "table" and display.Player.Name
 		return n == player.Name or n == player.DisplayName
@@ -2240,8 +2274,6 @@ runModule("Card", function()
 		end
 	end
 
-	-- Any text on your screen that shows your real name (cards, "<name> scored!", "<name> aced!", feeds...)
-	-- shows the new name instead. Case is kept: an all-capitals name gets the new name in capitals.
 	do
 		local playerGui = player:WaitForChild("PlayerGui")
 		local function caseless(name)
@@ -2288,7 +2320,6 @@ runModule("Card", function()
 		end)
 	end
 
-	-- Preview: draws the selected card for a few seconds so you can see it
 	local function preview()
 		if not lib then setStatus("The game's card code wasn't found. Rejoin and run the script again.") return end
 		local pickedId = pickRandom()
@@ -2335,8 +2366,21 @@ runModule("Card", function()
 		return #list .. " selected: " .. table.concat(names, ", ") .. ". One is shown at random each time."
 	end
 
-	local previewButton = ui.button(page, "Preview card", 8, 36, 230)
-	local restoreButton = ui.button(page, "Use my own card", 246, 36, 230)
+	ui.label(page, "Selected", 8, 36, 70, 30).TextColor3 = ui.colors.muted
+	local current = ui.label(page, "", 82, 36, 190, 30)
+	current.TextTruncate = Enum.TextTruncate.AtEnd
+	local previewButton = ui.button(page, "Preview", 280, 36, 96)
+	local restoreButton = ui.button(page, "Clear", 384, 36, 92)
+	local function showSelected()
+		local list = selectedIds()
+		if #list == 0 then
+			current.Text, current.TextColor3 = "none (your own card)", ui.colors.muted
+		else
+			local names = {}
+			for _, id in ipairs(list) do table.insert(names, labels[id]) end
+			current.Text, current.TextColor3 = #list .. ": " .. table.concat(names, ", "), ui.colors.green
+		end
+	end
 	local picker
 	picker = ui.selectList(page, 74, 52, function(key) return isSelected(key) end, function(entry)
 		local list, found = selectedIds(), false
@@ -2350,6 +2394,7 @@ runModule("Card", function()
 		if not found then table.insert(list, entry.key) end
 		App:Set("CardId", table.concat(list, "|"))
 		picker.refresh()
+		showSelected()
 		setStatus(describeSelection())
 	end)
 	picker.setEntries(entries)
@@ -2358,9 +2403,11 @@ runModule("Card", function()
 	App:Connect(restoreButton.Activated, function()
 		App:Set("CardId", "")
 		picker.refresh()
-		setStatus("Back to your own card.")
+		showSelected()
+		setStatus("Cleared. Back to your own card.")
 	end)
 
+	showSelected()
 	if #entries == 0 then
 		setStatus("Couldn't find the game's player card list. Rejoin and run the script again.")
 	elseif not lib then
@@ -2370,11 +2417,6 @@ runModule("Card", function()
 	end
 end)
 
----------------------------------------------------------------- BALL SKIN (only you see it)
--- The game builds every ball from a model in ReplicatedStorage.Assets.Ball, named after the skin the server
--- says the ball has. While you are the server, every model in that folder is swapped for a copy of the
--- skin you pick, so your ball looks like it on your screen. Other players' balls stay normal. The real models are put back when you pick "Normal ball" or close
--- the script.
 runModule("Ball skin", function()
 	local ui, page = Menu.ui, Menu.pages.Ball.frame
 	local Item = Game.Item
@@ -2427,9 +2469,6 @@ runModule("Ball skin", function()
 		return true
 	end
 
-	-- The game names who served in ReplicatedStorage's "ServedByPlayer" attribute, and the ball for that
-	-- rally is built with that player's skin. Your skin is only used for rallies YOU served; when someone
-	-- else serves, the real models are put back so their ball looks normal.
 	local function servedByMe()
 		local served = Game.RS:GetAttribute("ServedByPlayer")
 		return served == nil or served == "" or served == player.Name
@@ -2480,11 +2519,41 @@ runModule("Ball skin", function()
 	end)
 end)
 
----------------------------------------------------------------- HITBOX HOOK (makes the green ring the real hit area)
--- The game checks a hit in ClientHitbox.tryCollidingWithBall: your move makes a box in front of you and the
--- ball counts when that box overlaps it. With the extender on, a ball also counts when your body touches
--- the green sphere around the ball, during a swing. The game's own rules
--- (your side of the net, distance, hit cooldown) still apply through Physics.canInteract.
+local Reach = {}
+function Reach.ballPart(ball)
+	if ball:IsA("BasePart") then return ball end
+	local part = ball:FindFirstChild("Ball.001", true)
+	if part and part:IsA("BasePart") then return part end
+	if ball.PrimaryPart then return ball.PrimaryPart end
+	for _, d in ipairs(ball:GetDescendants()) do
+		if d:IsA("BasePart") and d.Name ~= EXTENDER_NAME then return d end
+	end
+end
+function Reach.ballCentre(ball)
+	local part = Reach.ballPart(ball)
+	return part and part.Position or ball:GetPivot().Position, part
+end
+local BODY_HALF = Vector3.new(2, 2.75, 0.75)
+function Reach.bodyDistance(root, point)
+	local p = (root.CFrame * CFrame.new(0, -0.25, 0)):PointToObjectSpace(point)
+	local closest = Vector3.new(
+		math.clamp(p.X, -BODY_HALF.X, BODY_HALF.X),
+		math.clamp(p.Y, -BODY_HALF.Y, BODY_HALF.Y),
+		math.clamp(p.Z, -BODY_HALF.Z, BODY_HALF.Z))
+	return (p - closest).Magnitude
+end
+function Reach.nearestBall(fromPos)
+	local best, bestDistance, bestCentre, bestPart
+	for _, ball in ipairs(game:GetService("CollectionService"):GetTagged("Ball")) do
+		if ball:IsA("Model") or ball:IsA("BasePart") then
+			local centre, part = Reach.ballCentre(ball)
+			local d = (centre - fromPos).Magnitude
+			if not bestDistance or d < bestDistance then best, bestDistance, bestCentre, bestPart = ball, d, centre, part end
+		end
+	end
+	return best, bestCentre, bestPart, bestDistance
+end
+
 runModule("Hitbox hook", function()
 	local CollectionService = game:GetService("CollectionService")
 	local Physics = (function()
@@ -2522,33 +2591,22 @@ runModule("Hitbox hook", function()
 		hitbox.tryCollidingWithBall = function(...)
 			local result = originalTry(...)
 			if result or not Settings.values.ExtenderEnabled then return result end
-						-- Reach = the green sphere, measured from YOUR BODY (not from the swing box, which sticks out
-			-- in front of you and added its own reach on top). The ball counts when your body touches it.
-			local char = player.Character
-			if not char then return result end
-			local root = char:FindFirstChild("HumanoidRootPart")
-			if not root then return result end
-			-- Your body: about 4 wide, 1.5 deep, from your feet (3 below the root) to the top of your head.
-			local boxCFrame = root.CFrame * CFrame.new(0, -0.25, 0)
-			local half = Vector3.new(2, 2.75, 0.75)
+			local root = Character.root
+			if not (root and root.Parent) then return result end
 			local radius = Settings.values.ExtenderSize
-			local best, bestDistance
+			local best, bestDistance, bestCentre
 			for _, ball in ipairs(CollectionService:GetTagged("Ball")) do
 				if ball:IsA("Model") or ball:IsA("BasePart") then
-					local p = boxCFrame:PointToObjectSpace(ball:GetPivot().Position)
-					local closest = Vector3.new(
-						math.clamp(p.X, -half.X, half.X),
-						math.clamp(p.Y, -half.Y, half.Y),
-						math.clamp(p.Z, -half.Z, half.Z))
-					local distance = (p - closest).Magnitude
+					local centre = Reach.ballCentre(ball)
+					local distance = Reach.bodyDistance(root, centre)
 					if distance <= radius and (not bestDistance or distance < bestDistance) then
-						best, bestDistance = ball, distance
+						best, bestDistance, bestCentre = ball, distance, centre
 					end
 				end
 			end
 			if not best then return result end
 			if Physics and Physics.canInteract then
-				local ok, allowed = pcall(Physics.canInteract, player, move, best:GetPivot().Position)
+				local ok, allowed = pcall(Physics.canInteract, player, move, bestCentre)
 				if ok and not allowed then return result end
 			end
 			return best
@@ -2558,10 +2616,6 @@ runModule("Hitbox hook", function()
 	table.insert(App.cleanups, function() lib.new = originalNew end)
 end)
 
----------------------------------------------------------------- NAME & LEVEL (only you see it)
--- The name and level over your head are a BillboardGui called "Nametag" on your character
--- (PlayerName, and Container.PlayerLvl which the game fills as "Lvl 153 - "). The text is replaced with
--- yours and put back whenever the game redraws it.
 runModule("Name changer", function()
 	local ui, page = Menu.ui, Menu.pages.Name.frame
 	ui.label(page, "Name over your head (empty = your real name)", 9, 36, 460, 20)
@@ -2574,7 +2628,7 @@ runModule("Name changer", function()
 	nameBox.Text = Settings.values.FakeName
 	levelBox.Text = Settings.values.FakeLevel
 
-	local hooked = {} -- [TextLabel] = { real text, connection }
+	local hooked = {}
 
 	local function wanted(label)
 		local v = Settings.values
@@ -2606,7 +2660,7 @@ runModule("Name changer", function()
 		entry.conn = label:GetPropertyChangedSignal("Text"):Connect(function()
 			if entry.busy then return end
 			local text = wanted(label)
-			if label.Text ~= text then entry.real = label.Text end -- the game changed it: remember the real one
+			if label.Text ~= text then entry.real = label.Text end
 			update(label)
 		end)
 		App:Connect(label.Destroying, function()
@@ -2664,9 +2718,6 @@ runModule("Name changer", function()
 	end)
 end)
 
----------------------------------------------------------------- REDIRECTION JUMP (keeps jump rotation out of its way)
--- The ability jumps through GameController:PerformJump(isRedirect, ...). When isRedirect is true, jump
--- rotation stays off until you land, so the game can steer you.
 runModule("Redirection guard", function()
 	local controller = Game.Knit and (function()
 		local ok, c = pcall(function() return Game.Knit.GetController("GameController") end)
@@ -2688,13 +2739,118 @@ runModule("Redirection guard", function()
 	end)
 end)
 
----------------------------------------------------------------- AUTO PURPLE (super spike)
--- The game sends the spike's charge from the style-special library. Only that read is changed, so the
--- charge bar keeps showing your real charge.
+runModule("Auto Receive", function()
+	local NORMAL_REACH = 3
+	local RESET_RANGE = 20
+	local RETRY_DELAY = 0.18
+	local MAX_TRIES = 3
+	local Config, StateLib
+	pcall(function() Config = require(Game.RS.Configuration.Game) end)
+	pcall(function() StateLib = require(Game.RS.Common.State) end)
+
+	local cachedPing, gravity, nextRead = 0.05, 17, 0
+	local function refreshSlowValues(now)
+		if now < nextRead then return end
+		nextRead = now + 0.5
+		local okP, value = pcall(function() return player:GetNetworkPing() end)
+		cachedPing = (okP and type(value) == "number" and value > 0) and math.min(value, 0.4) or 0.05
+		pcall(function()
+			local g = StateLib.get(Game.RS, StateLib.Id.Modifier, "BallGravity", Config.Physics.Gravity)
+			if type(g) == "number" and g > 0 then gravity = g end
+		end)
+	end
+
+	local controller
+	local function getController()
+		if controller then return controller end
+		local ok, c = pcall(function() return Game.Knit.GetController("GameController") end)
+		if ok and type(c) == "table" and type(c.DoMove) == "function" then controller = c end
+		return controller
+	end
+	local function receive(gc)
+		return pcall(function()
+			gc:DoMove({ ActionName = "Set", IsAerial = false, InputState = Enum.UserInputState.Begin, Metadata = {} })
+		end)
+	end
+
+	local blockedStates = {
+		[Enum.HumanoidStateType.Jumping] = true, [Enum.HumanoidStateType.Freefall] = true,
+		[Enum.HumanoidStateType.Ragdoll] = true, [Enum.HumanoidStateType.FallingDown] = true,
+		[Enum.HumanoidStateType.Dead] = true,
+	}
+	local lastPos, lastFire, tries = nil, 0, 0
+
+	App:Connect(RunService.Heartbeat, function(dt)
+		if not Settings.values.AutoReceive then
+			lastPos, tries = nil, 0
+			return
+		end
+		local humanoid, root = Character.humanoid, Character.root
+		if not (humanoid and root and root.Parent) or blockedStates[humanoid:GetState()] then
+			lastPos = nil
+			return
+		end
+		local gc = getController()
+		if not gc then return end
+		if type(gc.IsServing) == "function" then
+			local ok, serving = pcall(gc.IsServing)
+			if ok and serving then lastPos = nil return end
+		end
+		local lastHitter = Game.RS:GetAttribute("LastHitter")
+		local lastTeam = Game.RS:GetAttribute("LastHitTeam")
+		local myTeam = player.Team and player.Team.Name
+		if lastHitter == player.Name then
+			lastPos = nil
+			return
+		end
+		if myTeam and lastHitter and lastTeam == myTeam then
+			lastPos = nil
+			return
+		end
+		if myTeam and (lastTeam == nil or lastTeam == myTeam) then
+			local servedTeam = Game.RS:GetAttribute("ServedByTeam")
+			local servedBy = Game.RS:GetAttribute("ServedByPlayer")
+			local server = type(servedBy) == "string" and Players:FindFirstChild(servedBy)
+			if servedTeam == myTeam or (server and server.Team == player.Team) then
+				lastPos = nil
+				return
+			end
+		end
+
+		local rootPos = root.Position
+		local ball, ballPos, part, distance = Reach.nearestBall(rootPos)
+		if not ball then
+			lastPos, tries = nil, 0
+			return
+		end
+		if distance > RESET_RANGE then lastPos, tries = ballPos, 0 return end
+
+		local velocity = part and part.AssemblyLinearVelocity or Vector3.zero
+		if velocity.Magnitude <= 0.05 and lastPos and dt > 1e-4 then velocity = (ballPos - lastPos) / dt end
+		lastPos = ballPos
+		if tries >= MAX_TRIES then return end
+
+		local now = os.clock()
+		refreshSlowValues(now)
+		local reach = Settings.values.ExtenderEnabled and Settings.values.ExtenderSize or NORMAL_REACH
+		local lead = cachedPing + dt
+		local ahead = ballPos + velocity * lead - Vector3.new(0, 0.5 * gravity * lead * lead, 0)
+		if Reach.bodyDistance(root, ahead) > reach and Reach.bodyDistance(root, ballPos) > reach then return end
+
+		if tries > 0 then
+			if now - lastFire < RETRY_DELAY then return end
+			local toPlayer = rootPos - ballPos
+			if toPlayer.Magnitude > 0.05 and velocity:Dot(toPlayer.Unit) <= 0.5 then return end
+		end
+		if receive(gc) then
+			lastFire = now
+			tries += 1
+		end
+	end)
+end)
+
 local Purple = { status = "" }
 
--- Off: untouched. On: always full, or (with "need charge") full once your real charge reaches the chosen
--- percentage, otherwise your real charge capped at 50% so the spike stays normal.
 local function purpleValue(real)
 	local v = Settings.values
 	if not v.AutoPurple then return real end
@@ -2738,7 +2894,7 @@ runModule("Auto Purple", function()
 end)
 
 runModule("Auto Purple page", function()
-	local ui, page = Menu.ui, Menu.pages.Super.frame
+	local ui, page = Menu.ui, Menu.purpleFrame
 	ui.checkbox(page, 36, "Auto Purple (super spike)", "AutoPurple")
 	ui.note(page, 8, 74, 468, 50).Text = "Every spike is a super spike. Turn on the option below to make it need "
 		.. "charge: run to fill the bar, and the spike is purple only once the bar reaches your percentage "
@@ -2746,7 +2902,6 @@ runModule("Auto Purple page", function()
 	ui.checkbox(page, 128, "Only purple when the bar reaches the amount below", "PurpleNeedCharge")
 	ui.numberInput(page, 162, "Needed charge % (0-100)", "PurpleMinCharge", 0, 100, 0)
 	ui.slider(page, 196, "PurpleMinCharge", 0, 100, 0)
-	-- Preview: the bar's colors stay fixed along the bar, and the fill reveals them up to your percentage
 	ui.label(page, "Preview of the bar at your percentage:", 9, 232, 300, 18)
 	local barBack = ui.stroke(ui.make("Frame", {
 		Position = UDim2.fromOffset(8, 254), Size = UDim2.new(1, -16, 0, 22),
@@ -2770,7 +2925,6 @@ runModule("Auto Purple page", function()
 		local pct = Settings.values.PurpleMinCharge
 		reveal.Visible = pct > 0
 		reveal.Size = UDim2.fromScale(pct / 100, 1)
-		-- the colored layer is always as wide as the whole bar, so the colors don't squash
 		colored.Size = UDim2.fromScale(pct > 0 and 100 / pct or 1, 1)
 		barText.Text = pct .. "% - the spike is purple once your bar fills this far"
 	end)
@@ -2779,7 +2933,6 @@ runModule("Auto Purple page", function()
 	status.Text = Purple.status ~= "" and Purple.status or "Not loaded."
 end)
 
----------------------------------------------------------------- LIFECYCLE
 function App:Destroy()
 	if not self.alive then return end
 	self.alive = false
